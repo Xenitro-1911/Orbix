@@ -569,12 +569,88 @@ def _bbox_words(lines_by_page, tf):
     return out
 
 
+def _contiguous(left, right):
+    """True when `right` continues the same run of text as `left` (same gap rule as _run_right)."""
+    return right["x0"] - left["x1"] <= max(COLUMN_GAP, 1.2 * (left["y1"] - left["y0"]))
+
+
+def _labelish(w):
+    """A word that reads as label text (has a letter) rather than an amount or currency."""
+    return bool(re.search(r"[^\W\d_]", w["text"])) and norm(w["text"].strip("€:")) not in _CURRENCY
+
+
+def _whole_label_hits(lines_by_page, anchor, direction):
+    """Every occurrence of the anchor that is the WHOLE label, in reading order (page, line, x).
+    'Kokku' does not match inside 'Lehekülje kokku' or 'Vahesumma kokku', and 'Summa' does not
+    match the start of 'Summa kokku'. For 'below' the anchor must be the whole header run."""
+    want = [t for t in (norm_token(x) for x in norm(anchor).split()) if t]
+    if not want:
+        return []
+    hits = []
+    for page in sorted(lines_by_page):
+        for li, line in enumerate(lines_by_page[page]):
+            toks = [norm_token(w["text"]) for w in line]
+            for s in range(0, len(toks) - len(want) + 1):
+                if toks[s:s + len(want)] != want:
+                    continue
+                e = s + len(want) - 1
+                if s > 0 and _contiguous(line[s - 1], line[s]):
+                    continue                     # a longer label continues to the left
+                if e + 1 < len(line) and _contiguous(line[e], line[e + 1]):
+                    if direction == "below" or _labelish(line[e + 1]):
+                        continue                 # the label (or header) continues to the right
+                hits.append((page, li, s, e))
+    return hits
+
+
+def _run_amount(lines_by_page, tf):
+    """Amount by label: the LAST whole-label match in reading order that has a parseable
+    amount next to it. The saved page and bbox are not used for ranking, so totals that
+    move down the page or onto page 2/3 are found. Returns None when the label is absent."""
+    anchor, direction = tf["anchor_text"], tf.get("direction") or "right"
+    hits = _whole_label_hits(lines_by_page, anchor, direction)
+    if not hits:
+        return None
+    results = []                                 # (hit, value, used_words, error)
+    for hit in hits:
+        candidates = _value_words(lines_by_page, hit, direction)
+        if not candidates:
+            results.append((hit, None, [], None))
+            continue
+        try:
+            value, used = parse_amount(candidates)
+            results.append((hit, value, used, None))
+        except ValueError as exc:
+            results.append((hit, None, candidates[:6], str(exc)))
+    readable = [r for r in results if r[1] is not None]
+    if not readable:
+        last = results[-1]
+        if last[2]:
+            return _result("invalid", page=last[0][0], used=last[2], message=last[3])
+        return _result("missing", page=last[0][0], message=f"Found '{anchor}' but no value next to it")
+    chosen = readable[-1]
+    page = chosen[0][0]
+    message = ""
+    if chosen is not results[-1]:
+        # Never hand back an earlier value silently when the last label had no readable amount
+        message = (f"The last '{anchor}' (page {results[-1][0][0]}) has no readable amount; "
+                   f"used an earlier one (page {page}). Please check.")
+    elif len({r[1] for r in readable}) > 1:
+        message = f"Label found {len(results)} times; used the last one (page {page}). Please check."
+    return _result("ok", value=chosen[1], page=page, used=chosen[2], message=message)
+
+
 def run_field(lines_by_page, tf):
     name = tf["field_name"]
     parser = PARSERS[name]
     bbox = (tf.get("bbox_x0"), tf.get("bbox_y0"), tf.get("bbox_x1"), tf.get("bbox_y1"))
     candidates, how = [], ""
-    if tf.get("anchor_text"):
+    if name == "amount" and tf.get("anchor_text"):
+        found = _run_amount(lines_by_page, tf)
+        if found is not None:
+            return found
+        # label absent everywhere: fall through to the saved position, which always warns
+    elif tf.get("anchor_text"):
         hit = _find_anchor(lines_by_page, tf["anchor_text"], tf.get("page") or 1, bbox)
         if hit:
             candidates = _value_words(lines_by_page, hit, tf.get("direction") or "right")
@@ -592,7 +668,12 @@ def run_field(lines_by_page, tf):
         value, used = parser(candidates)
     except ValueError as exc:
         return _result("invalid", page=candidates[0]["page"], used=candidates[:6], message=str(exc))
-    msg = "" if how == "anchor" else "Found by position only: the label was not on this invoice. Please double-check."
+    if how == "anchor":
+        msg = ""
+    elif tf.get("anchor_text"):
+        msg = "Found by position only: the label was not on this invoice. Please double-check."
+    else:
+        msg = "Found by position only (the template has no label for this field). Please double-check."
     return _result("ok", value=value, page=used[0]["page"], used=used, message=msg)
 
 
@@ -673,6 +754,10 @@ def derive_template(doc: dict, selection: dict) -> list:
                 over = [w for w in prev if w["x1"] >= x0 - 15 and w["x0"] <= x1 + 15]
                 if over:
                     k = prev.index(over[0])
+                    if name == "amount":
+                        # store the whole header run, so the whole-label match finds it again
+                        while k > 0 and _contiguous(prev[k - 1], prev[k]):
+                            k -= 1
                     anchor = _label_run(_run_right(prev, k))
                     if anchor:
                         direction = "below"

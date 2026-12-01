@@ -10,6 +10,19 @@ Writes into backend/sample_data/:
                                        followed by a BIC on the same line
   sample_invoice_scanned.pdf           image only, no text layer (422 path)
 
+  Long invoices, same supplier and template (amount on the last page):
+  sample_invoice_long_1p.pdf           1 page; teaching file. "Vahesumma kokku" decoy
+  sample_invoice_long_2p.pdf           2 pages; page 1 ends with a "Summa kokku" page
+                                       subtotal, the final total is low on page 2
+  sample_invoice_long_3p.pdf           3 pages; two "Summa kokku" subtotals, final
+                                       total near the top of page 3
+  sample_invoice_long_terms.pdf        final total on page 2, then a terms page whose
+                                       sentence starts "Summa kokku tasuda ..."
+  sample_invoice_long_terms_bare.pdf   as above, but the terms page ends with a bare
+                                       "Summa kokku:" form line with no amount
+  sample_invoice_long_relabelled.pdf   1 page, same positions, total labelled
+                                       "Tasumisele kuulub:" (position-only path)
+
 Everything is invented: "Northwind Bakery OÜ", registration number 12345678,
 and an IBAN that only has a valid checksum (it belongs to no bank account).
 """
@@ -143,12 +156,111 @@ def scanned(path: Path) -> None:
     c.save()
 
 
+# ---------- Long invoices: the final total moves with the number of items ----------
+
+LONG_TOTALS = {          # file stem -> final total as printed (expected parse in comments)
+    "long_1p": "512,40",          # 512.40
+    "long_2p": "1 024,80",        # 1024.80
+    "long_3p": "2 345,10",        # 2345.10
+    "long_terms": "768,00",       # 768.00
+    "long_terms_bare": "768,00",  # 768.00
+    "long_relabelled": "512,40",  # 512.40
+}
+
+
+def _long_header(c, h, number):
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(60, h - 70, SUPPLIER)
+    c.setFont("Helvetica", 10)
+    c.drawString(60, h - 90, "Reg. nr")
+    c.drawString(140, h - 90, REG_NUMBER)
+    c.drawString(60, h - 106, "IBAN")
+    c.drawString(140, h - 106, grouped(IBAN))
+    c.setFont("Helvetica", 11)
+    for k, (label, value) in enumerate([("Arve nr:", number), ("Kuupäev:", "02.05.2026"),
+                                        ("Maksetähtaeg:", "16.05.2026")]):
+        c.drawString(60, h - 150 - k * 18, label)
+        c.drawString(200, h - 150 - k * 18, value)
+
+
+def _totals_line(c, y, label, value, bold=True):
+    c.setFont("Helvetica-Bold" if bold else "Helvetica", 11)
+    c.drawString(300, y, label)
+    c.drawString(420, y, value + " EUR")
+
+
+def long_invoice(path: Path, number: str, items_per_page, subtotals, final_total,
+                 total_label="Summa kokku:", terms=None):
+    """items_per_page: item rows on each page. Every page but the last ends with a
+    'Summa kokku:' page subtotal; the last page has a 'Vahesumma kokku:' decoy and
+    the final total right after the items, so its height depends on the item count."""
+    c = canvas.Canvas(str(path), pagesize=A4)
+    w, h = A4
+    c.setTitle(f"Arve {number} (fictional sample)")
+    pages = len(items_per_page) + (1 if terms else 0)
+    item = 0
+    for p, n in enumerate(items_per_page):
+        if p == 0:
+            _long_header(c, h, number)
+            y = h - 230
+        else:
+            c.setFont("Helvetica", 9)
+            c.drawString(60, h - 50, f"{SUPPLIER} · Arve {number} (jätk)")
+            y = h - 90
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(60, y, "Kirjeldus")
+        c.drawString(420, y, "Hind")
+        y -= 18
+        c.setFont("Helvetica", 10)
+        for _ in range(n):
+            item += 1
+            c.drawString(60, y, f"Toode {item:02d}, pagaritoode")
+            c.drawString(420, y, f"{10 + item % 7},{(item * 13) % 100:02d}")
+            y -= 16
+        if p < len(items_per_page) - 1:
+            _totals_line(c, y - 14, "Summa kokku:", subtotals[p])          # repeated label, page subtotal
+        else:
+            _totals_line(c, y - 14, "Vahesumma kokku:", "300,00", bold=False)  # decoy: not a whole-label match
+            _totals_line(c, y - 34, total_label, final_total)
+        c.setFont("Helvetica", 8)
+        c.drawString(60, 40, f"Lehekülg {p + 1} / {pages} · fictional sample invoice")
+        c.showPage()
+    if terms:
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(60, h - 80, "Maksetingimused")
+        c.setFont("Helvetica", 10)
+        for k, line in enumerate(terms):
+            c.drawString(60, h - 110 - k * 16, line)
+        c.setFont("Helvetica", 8)
+        c.drawString(60, 40, f"Lehekülg {pages} / {pages} · fictional sample invoice")
+        c.showPage()
+    c.save()
+
+
+TERMS = ["Summa kokku tasuda 14 päeva jooksul arve kuupäevast.",
+         "Viivis 0,05% päevas. Pretensioonid 7 päeva jooksul."]
+
+
+def long_invoices(out: Path) -> None:
+    long_invoice(out / "sample_invoice_long_1p.pdf", "NWB-2026-1001", [5], [], LONG_TOTALS["long_1p"])
+    long_invoice(out / "sample_invoice_long_2p.pdf", "NWB-2026-1002", [30, 12], ["412,00"], LONG_TOTALS["long_2p"])
+    long_invoice(out / "sample_invoice_long_3p.pdf", "NWB-2026-1003", [30, 38, 3], ["412,00", "980,55"],
+                 LONG_TOTALS["long_3p"])
+    long_invoice(out / "sample_invoice_long_terms.pdf", "NWB-2026-1004", [30, 20], ["412,00"],
+                 LONG_TOTALS["long_terms"], terms=TERMS)
+    long_invoice(out / "sample_invoice_long_terms_bare.pdf", "NWB-2026-1005", [30, 20], ["412,00"],
+                 LONG_TOTALS["long_terms_bare"], terms=TERMS + ["", "Summa kokku:"])
+    long_invoice(out / "sample_invoice_long_relabelled.pdf", "NWB-2026-1006", [5], [],
+                 LONG_TOTALS["long_relabelled"], total_label="Tasumisele kuulub:")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     layout_a(OUT / "sample_invoice_northwind.pdf")
     layout_b(OUT / "sample_invoice_northwind_moved.pdf")
     scanned(OUT / "sample_invoice_scanned.pdf")
-    print(f"Wrote 3 fictional sample PDFs to {OUT}")
+    long_invoices(OUT)
+    print(f"Wrote 9 fictional sample PDFs to {OUT}")
     print(f"  IBAN (fictional, valid checksum): {IBAN}")
 
 

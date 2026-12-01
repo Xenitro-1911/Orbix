@@ -402,6 +402,13 @@
           warnings.push([key, `${label} differs from the supplier’s saved value. This could be a changed or fraudulent invoice. Verify it with the supplier using a trusted contact before proceeding.`]);
         }
       }
+      // Amount read with a caveat (repeated label, earlier label used, position only): blocking while the
+      // extracted value is still in the field. Typing a different total replaces it, so the caveat no longer applies.
+      const amountField = result?.fields?.amount || {};
+      const asNumber = value => { const n = Number(String(value ?? '').replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+      if (amountField.status === 'ok' && amountField.message && asNumber(values.amount) === asNumber(amountField.value)) {
+        warnings.push(['amount', `Amount: ${amountField.message}`]);
+      }
       if (checks.duplicate_invoice) warnings.push(['duplicate', 'A duplicate invoice was detected. Check your invoices before continuing. The server will refuse a duplicate even after acknowledgement.']);
       return warnings;
     }
@@ -609,7 +616,12 @@
     root.addEventListener('submit', event => { event.preventDefault(); if (!busy && ctx.canWrite && state === 'review') confirmInvoice(); });
     root.addEventListener('input', event => {
       if (event.target.closest('[data-review]') && !event.target.matches('[data-ack]')) {
-        captureValues(); disarm(); acknowledged = {}; updateWarnings();
+        // Each warning depends only on its own field: re-ask just that one (the invoice number for duplicates)
+        const edited = event.target.name;
+        captureValues(); disarm();
+        if (edited) delete acknowledged[edited];
+        if (edited === 'invoice_no') delete acknowledged.duplicate;
+        updateWarnings();
         refreshStatuses();
       }
     });

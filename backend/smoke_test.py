@@ -229,15 +229,22 @@ def norm_token(t):
     return t.casefold().strip(".:;,#()[]*")
 
 
-def words_after(pages, label, count):
-    """Pure helper: ids of the `count` words right after `label` on the same line."""
-    words = [w for p in pages for w in p["words"]]
+def words_after(pages, label, count, last=False):
+    """Pure helper: ids of the `count` words right after `label` on the same line
+    (the first occurrence, or the last one with last=True)."""
+    words = [dict(w, page=p.get("page")) for p in pages for w in p["words"]]
     want = [norm_token(x) for x in label.split()]
+    found = None
     for k in range(len(words)):
         if [norm_token(w["text"]) for w in words[k:k + len(want)]] == want:
-            y = words[k]["y0"]
-            return [w["i"] for w in words[k + len(want):] if abs(w["y0"] - y) < 3][:count]
-    return []
+            found = k
+            if not last:
+                break
+    if found is None:
+        return []
+    y, page = words[found]["y0"], words[found]["page"]
+    return [w["i"] for w in words[found + len(want):]
+            if w["page"] == page and abs(w["y0"] - y) < 3][:count]
 
 
 def upload(path, supplier_id, expect, client=None, label=None):
@@ -506,6 +513,56 @@ if viewer and outsider:
                           ("GET", f"/companies/{cid}/spend/by-location", None),
                           ("GET", f"/companies/{cid}/summary?location_id={loc_id}", None)]:
         check(m, path, body, expect=404, client=outsider)
+
+# ---------- Long invoices: the final total on any page (amount only) ----------
+LONG = {   # file stem -> (expected amount, expected page, expected message start or "" for none)
+    "long_1p": ("512.40", 1, ""),
+    "long_2p": ("1024.80", 2, "Label found 2 times; used the last one (page 2). Please check."),
+    "long_3p": ("2345.10", 3, "Label found 3 times; used the last one (page 3). Please check."),
+    "long_terms": ("768.00", 2, "Label found 2 times; used the last one (page 2). Please check."),
+    "long_terms_bare": ("768.00", 2, "The last 'Summa kokku' (page 3) has no readable amount; used an earlier one (page 2)"),
+    "long_relabelled": ("512.40", 1, "Found by position only"),
+}
+long_files = {stem: SAMPLES / f"sample_invoice_{stem}.pdf" for stem in LONG}
+if not all(p.exists() for p in long_files.values()):
+    record(False, "long invoice checks", "sample PDFs missing: run `python tests/make_sample_invoice.py` first")
+else:
+    long_sup = pick_id(check("POST", f"/companies/{cid}/suppliers",
+                             {"name": f"Northwind long invoices {RUN}", "payment_terms_days": 14}), "supplier_id")
+    long_imports = []
+
+    def amount_of(stem):
+        r = upload(long_files[stem], long_sup, 201, label=f"extract {long_files[stem].name}") or {}
+        if r.get("import_id"):
+            long_imports.append(r["import_id"])
+        return r.get("fields", {}).get("amount", {})
+
+    # Teach on the 1-page file (amount only), then every other file must give its final total
+    teach = upload(long_files["long_1p"], long_sup, 201, label="extract the 1-page file to teach") or {}
+    long_imports.append(teach.get("import_id"))
+    check("POST", f"/companies/{cid}/suppliers/{long_sup}/templates",
+          {"import_id": teach.get("import_id"), "name": "Long invoices (taught on 1 page)",
+           "fields": {"amount": {"word_ids": words_after(teach.get("pages", []), "Summa kokku:", 2)}}})
+    for stem, (value, page, message) in LONG.items():
+        f = amount_of(stem)
+        got_msg = f.get("message") or ""
+        record(f.get("status") == "ok" and f.get("value") == value and f.get("page") == page
+               and (got_msg.startswith(message) if message else got_msg == ""),
+               f"1-page template -> {stem}: amount {value} on page {page}"
+               + (f", message '{message[:40]}...'" if message else ", no message"), str(f)[:300])
+
+    # Re-teach on the 3-page file (final total on page 3) and read the 1-page file
+    teach3 = upload(long_files["long_3p"], long_sup, 201, label="extract the 3-page file to teach") or {}
+    long_imports.append(teach3.get("import_id"))
+    check("POST", f"/companies/{cid}/suppliers/{long_sup}/templates",
+          {"import_id": teach3.get("import_id"), "name": "Long invoices (taught on page 3)",
+           "fields": {"amount": {"word_ids": words_after(teach3.get("pages", []), "Summa kokku:", 3, last=True)}}})
+    f = amount_of("long_1p")
+    record(f.get("status") == "ok" and f.get("value") == "512.40" and not f.get("message"),
+           "3-page template -> 1-page file: amount 512.40, no message", str(f)[:300])
+    for import_id in long_imports:
+        if import_id:
+            check("POST", f"/companies/{cid}/imports/{import_id}/reject")
 
 # ---------- Log out: the session stops working ----------
 check("POST", "/auth/logout")
