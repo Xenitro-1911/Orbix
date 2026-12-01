@@ -1,0 +1,198 @@
+/* Isolated ornament layer; the page owns its palette and stacking tokens. */
+.orbix-story {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 112px;
+  height: 112px;
+  z-index: var(--z-story, 10);
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  contain: layout style;
+  will-change: transform;
+}
+
+.orbix-story,
+.orbix-story * {
+  pointer-events: none;
+}
+
+.orbix-story > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+  filter: drop-shadow(0 5px 5px color-mix(in srgb, var(--ink) 18%, transparent));
+}
+
+.orbix-story__aura {
+  position: absolute;
+  inset: -25%;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 42% 38%, color-mix(in srgb, var(--surface) 30%, transparent), transparent 30%),
+    radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, transparent), transparent 58%),
+    radial-gradient(circle at 50% 56%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 68%);
+  opacity: 0;
+}
+
+.orbix-story__depth { fill: url(#orbix-story-depth); opacity: 0; }
+.orbix-story__light-stop { stop-color: var(--surface); }
+.orbix-story__accent-stop { stop-color: var(--accent); }
+.orbix-story__shade-stop { stop-color: var(--ink); }
+
+.orbix-story-trail {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 9;
+  overflow: hidden;
+  pointer-events: none;
+  fill: var(--accent);
+}
+
+.orbix-story-caption {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 224px;
+  z-index: 11;
+  pointer-events: none;
+  user-select: none;
+}
+
+.orbix-story-caption > span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 224px;
+  padding: 8px 12px;
+  color: var(--ink-2);
+  background: var(--bg);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-wrap: balance;
+  opacity: 0;
+  transition: opacity 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+html[data-vt] .orbix-story-caption > span { transition: none; }
+
+.orbix-story-ripple {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 112px;
+  height: 112px;
+  z-index: 9;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.orbix-story-ripple svg { width: 100%; height: 100%; overflow: visible; }
+.orbix-story-ripple circle { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+
+.orbix-story__shape {
+  fill: var(--accent);
+  stroke: var(--accent);
+  stroke-width: 1.25;
+}
+
+.orbix-story__paper {
+  fill: var(--surface);
+  stroke: var(--accent);
+  stroke-width: 1.25;
+  opacity: 0;
+}
+
+.orbix-story__danger {
+  fill: var(--danger);
+  stroke: var(--danger);
+  stroke-width: 2;
+  opacity: 0;
+}
+
+.orbix-story__paid {
+  fill: var(--ok);
+  stroke: var(--ok);
+  stroke-width: 1.25;
+  opacity: 0;
+}
+
+.orbix-story__invoice {
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+  opacity: 0;
+}
+
+.orbix-story__clock {
+  stroke: var(--accent);
+  stroke-width: 2;
+  opacity: 0;
+}
+
+.orbix-story__stamp {
+  fill: var(--danger);
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  opacity: 0;
+}
+
+.orbix-story__halo {
+  fill: var(--accent);
+  filter: blur(2px);
+  opacity: 0;
+}
+
+.orbix-story__glint {
+  fill: var(--on-accent);
+  opacity: 0;
+}
+
+.orbix-story__satellites {
+  fill: var(--accent);
+  opacity: 0;
+}
+
+@media (max-width: 719px) {
+  .orbix-story > svg { filter: none; }
+  .orbix-story-caption { display: none; }
+  .orbix-story__satellites,
+  .orbix-story__stamp {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbix-story-trail,
+  .orbix-story-caption,
+  .orbix-story-ripple { display: none; }
+  .orbix-story > svg { filter: none; }
+  .orbix-story {
+    will-change: auto;
+  }
+
+  .orbix-story__halo {
+    filter: none;
+  }
+
+  .orbix-story__satellites {
+    display: none;
+  }
+}
+
+@media print {
+  .orbix-story,
+  .orbix-story-trail,
+  .orbix-story-caption,
+  .orbix-story-ripple {
+    display: none;
+  }
+}

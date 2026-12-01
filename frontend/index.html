@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbix · Invoice and payment tracking for small businesses</title>
+  <meta name="description" content="Orbix keeps every supplier invoice for every location in one place, flags what falls due in the next two days, and records payments in one step.">
+
+  <!-- Set the theme before first paint: ?theme= wins, then saved choice, then OS, then light -->
+  <script>
+    (function () {
+      var theme = null;
+      try {
+        var q = new URLSearchParams(location.search).get("theme");
+        if (q === "light" || q === "dark") theme = q;
+        if (!theme) {
+          var saved = localStorage.getItem("orbix-theme");
+          if (saved === "light" || saved === "dark") theme = saved;
+        }
+      } catch (e) { /* storage blocked: fall through */ }
+      if (!theme && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) theme = "dark";
+      document.documentElement.setAttribute("data-theme", theme || "light");
+
+      // Effects switch: ?fx=off (low-power machines) or reduced motion turns every hero effect off
+      var fx = "on";
+      try { if (new URLSearchParams(location.search).get("fx") === "off") fx = "off"; } catch (e) {}
+      if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) fx = "off";
+      document.documentElement.setAttribute("data-fx", fx);
+      // Hide the headline until hero-fx.js splits it (CSS shows it anyway after 1.2s)
+      if (fx === "on") document.documentElement.classList.add("fx-pending");
+    })();
+  </script>
+
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0c0d" media="(prefers-color-scheme: dark)">
+  <link rel="preload" href="/fonts/fraunces-var.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/instrument-sans-var.woff2" as="font" type="font/woff2" crossorigin>
+
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/glass.css">
+  <link rel="stylesheet" href="/css/sections.css">
+  <link rel="stylesheet" href="/css/story.css">
+  <link rel="stylesheet" href="/css/hero-fx.css">
+  <link rel="stylesheet" href="/css/demo.css">
+  <link rel="stylesheet" href="/css/motion.css">
+
+  <script src="/js/theme.js" defer></script>
+  <script src="/js/auth.js" defer></script>
+  <script src="/js/sections.js" defer></script>
+  <script src="/js/story.js" defer></script>
+  <script src="/js/hero-fx.js" defer></script>
+  <script src="/js/demo.js" defer></script>
+  <script src="/js/motion.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-nav glass" id="top">
+    <nav class="site-nav__inner" aria-label="Main">
+      <a class="wordmark" href="#hero" aria-label="Orbix, back to top">
+        <svg class="wordmark__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+          <circle class="wordmark__dot" cx="17" cy="7" r="3.25"/>
+        </svg>
+        <span>Orbix</span>
+      </a>
+
+      <ul class="site-nav__links">
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#pilot">Example</a></li>
+      </ul>
+
+      <div class="site-nav__actions">
+        <button type="button" class="theme-toggle glass" data-theme-toggle aria-label="Switch to dark theme">
+          <svg class="theme-toggle__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <mask id="theme-toggle-moon">
+              <rect x="0" y="0" width="24" height="24" fill="#fff"/>
+              <circle class="theme-toggle__bite" cx="24" cy="4" r="7" fill="#000"/>
+            </mask>
+            <circle class="theme-toggle__core" cx="12" cy="12" r="5" mask="url(#theme-toggle-moon)" fill="currentColor"/>
+            <g class="theme-toggle__rays" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="12" y1="1.5" x2="12" y2="3.5"/>
+              <line x1="12" y1="20.5" x2="12" y2="22.5"/>
+              <line x1="1.5" y1="12" x2="3.5" y2="12"/>
+              <line x1="20.5" y1="12" x2="22.5" y2="12"/>
+              <line x1="4.6" y1="4.6" x2="6" y2="6"/>
+              <line x1="18" y1="18" x2="19.4" y2="19.4"/>
+              <line x1="4.6" y1="19.4" x2="6" y2="18"/>
+              <line x1="18" y1="6" x2="19.4" y2="4.6"/>
+            </g>
+          </svg>
+        </button>
+        <button type="button" class="btn btn--ghost btn--sm" data-open-auth>Log in</button>
+      </div>
+    </nav>
+    <div class="nav-progress" aria-hidden="true"></div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section id="hero" data-story="hero" aria-labelledby="hero-title">
+      <div class="hero__inner">
+        <div class="hero__copy">
+          <h1 id="hero-title" class="hero__title">Know what you owe, and when.</h1>
+          <p class="hero__sub">Orbix keeps every supplier invoice for every location in one place, flags what falls due in the next two days, and records the payment in one step.</p>
+          <div class="hero__actions">
+            <button type="button" class="btn btn--primary" data-open-auth>Log in to Orbix</button>
+            <a class="btn btn--quiet" href="#how">See how it works</a>
+          </div>
+        </div>
+
+        <div class="hero__visual">
+          <span data-story-anchor="hero"></span>
+
+          <!-- A real interface fragment (sample data from the demo database) -->
+          <figure class="hero-panel glass" data-ui aria-labelledby="hero-panel-title">
+            <div class="hero-panel__head">
+              <h2 id="hero-panel-title" class="hero-panel__title">Due in the next 2 days</h2>
+              <span class="hero-panel__total">€980.75</span>
+            </div>
+            <ul class="hero-panel__list">
+              <li class="hero-panel__row">
+                <span class="hero-panel__who">Nordic Packaging<small>NP-221 · Riverside</small></span>
+                <span class="hero-panel__amt">€560.00<small>Tomorrow</small></span>
+              </li>
+              <li class="hero-panel__row">
+                <span class="hero-panel__who">City Utilities<small>CU-7781 · Riverside</small></span>
+                <span class="hero-panel__amt">€420.75<small>Tomorrow</small></span>
+              </li>
+            </ul>
+            <p class="hero-panel__alert">
+              <span class="hero-panel__dot" aria-hidden="true"></span>
+              2 invoices overdue, €1,152.50 in total
+            </p>
+            <figcaption class="hero-panel__note">Sample data</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="problem" data-story="problem"></section>
+    <section id="how" data-story="how"></section>
+    <section id="features" data-story="features"></section>
+    <section id="pilot" data-story="pilot"></section>
+    <section id="cta" data-story="cta"></section>
+  </main>
+
+  <footer id="footer"></footer>
+</body>
+</html>

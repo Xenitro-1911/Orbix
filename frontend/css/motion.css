@@ -1,0 +1,63 @@
+/* Static grain, slow orbital depth. JS changes only transforms and opacity. */
+html[data-orbix-motion] main,
+html[data-orbix-motion] body > footer {
+  position: relative;
+  z-index: 1;
+}
+
+.orbix-motion-stage,
+.orbix-motion-grain {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+}
+
+.orbix-motion-stage { z-index: 0; }
+.orbix-motion-stage * { pointer-events: none; }
+.orbix-motion-scenery { width: 100%; height: 100%; max-width: none; }
+.orbix-motion-orbit {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 0.6;
+  opacity: 0.13;
+}
+.orbix-motion-orbit circle { fill: var(--accent); }
+.orbix-motion-orbit:last-child circle { fill: none; }
+
+.orbix-motion-glow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent), color-mix(in srgb, var(--accent) 35%, transparent) 28%, transparent 68%);
+  opacity: 0;
+}
+
+.orbix-motion-grain {
+  z-index: 8;
+  /* Incommensurate tile sizes make a fine, still grain without a noise filter. */
+  background-image:
+    radial-gradient(var(--ink) 0.45px, transparent 0.8px),
+    radial-gradient(var(--ink) 0.4px, transparent 0.75px),
+    radial-gradient(var(--ink) 0.45px, transparent 0.9px),
+    radial-gradient(var(--ink) 0.35px, transparent 0.7px);
+  background-size: 3px 5px, 7px 11px, 13px 17px, 19px 23px;
+  background-position: 0 0, 3px 7px, 5px 11px, 13px 3px;
+}
+
+@media (max-width: 719px) {
+  .orbix-motion-orbit { opacity: 0.06; }
+  .orbix-motion-orbit:last-child,
+  .orbix-motion-glow,
+  .orbix-motion-grain { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce), print {
+  .orbix-motion-stage,
+  .orbix-motion-grain { display: none; }
+}

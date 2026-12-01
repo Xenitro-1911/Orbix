@@ -1,0 +1,584 @@
+/* Orbix app views: Overview, Invoices, Payments (js/views-money.js).
+   Colour only via the theme tokens. Motion: transform/opacity first;
+   every animated property has a reduced-motion fallback. */
+
+@property --vm-p {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+/* ---------- Frame ---------- */
+
+.vm {
+  inline-size: 100%;
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-6, 2rem);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.vm-head { display: grid; gap: var(--space-1, 0.25rem); }
+.vm-title {
+  font-family: var(--font-display);
+  font-size: var(--step-3, 2.5rem);
+  font-weight: 460;
+  line-height: 1;
+  letter-spacing: var(--tracking-display, -0.035em);
+}
+.vm-sub { color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+.vm-body { display: grid; gap: var(--space-5, 1.5rem); min-width: 0; }
+
+.vm-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* Glass surface shared by cards and panels */
+.vm-card,
+.vm-panel,
+.vm-tablewrap,
+.vm-month,
+.vm-empty {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), inset 0 1px 0 var(--glass-shine, transparent);
+  border-radius: var(--radius-l, 1.75rem);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .vm-card, .vm-panel, .vm-tablewrap, .vm-month, .vm-empty { background: var(--surface); }
+}
+html[data-vt] .vm-card, html[data-vt] .vm-panel, html[data-vt] .vm-tablewrap,
+html[data-vt] .vm-month, html[data-vt] .vm-empty {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface);
+}
+
+/* Loading skeleton */
+.vm-skel { display: grid; gap: var(--space-3, 0.75rem); }
+.vm-skel span {
+  height: 5.5rem;
+  border-radius: var(--radius-l, 1.75rem);
+  background: var(--surface-2);
+  animation: vm-breathe 1.4s ease-in-out infinite alternate;
+}
+.vm-skel span:nth-child(2) { animation-delay: 120ms; height: 12rem; }
+.vm-skel span:nth-child(3) { animation-delay: 240ms; }
+@keyframes vm-breathe { from { opacity: 0.55; } to { opacity: 1; } }
+
+/* Buttons used by empty/error states */
+.vm-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 var(--space-5, 1.5rem);
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 600;
+  transition: transform var(--dur-press, 140ms) var(--ease-out), background-color var(--dur-fast, 180ms) ease;
+}
+.vm-action--primary { background: var(--accent); color: var(--on-accent); }
+.vm-action:active { transform: scale(0.97); }
+.vm-link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.3em;
+}
+
+/* ---------- Empty / error ---------- */
+
+.vm-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-8, 4.5rem) var(--space-5, 1.5rem);
+  text-align: center;
+}
+.vm-empty__art { width: 8rem; height: auto; margin-bottom: var(--space-2, 0.5rem); overflow: visible; }
+.vm-empty__arc { fill: none; stroke: var(--surface-2); stroke-width: 6; stroke-linecap: round; }
+.vm-empty__dot { fill: var(--accent); transform-box: fill-box; transform-origin: center; animation: vm-float 3.2s var(--ease-in-out, ease-in-out) infinite alternate; }
+@keyframes vm-float { from { transform: translate(-4px, 2px); } to { transform: translate(4px, -2px); } }
+.vm-empty__title { font-family: var(--font-display); font-size: var(--step-2, 1.75rem); font-weight: 480; letter-spacing: var(--tracking-head, -0.02em); }
+.vm-empty__text { max-width: 40ch; color: var(--ink-2); }
+.vm-empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-3, 0.75rem); margin-top: var(--space-2, 0.5rem); }
+
+/* ---------- Overview: summary cards ---------- */
+
+.vm-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3, 0.75rem);
+}
+@container (min-width: 46rem) { .vm-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.vm-cards--pay { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.vm-card {
+  position: relative;
+  display: grid;
+  gap: var(--space-1, 0.25rem);
+  align-content: start;
+  padding: var(--space-4, 1rem) var(--space-5, 1.5rem);
+  border-radius: var(--radius-m, 1.25rem);
+  min-width: 0;
+}
+.vm-card__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  color: var(--ink-2);
+  font-size: var(--step--1, 0.875rem);
+  font-weight: 600;
+}
+.vm-card__value {
+  font-family: var(--font-display);
+  font-size: clamp(1.375rem, 5cqi, 2.25rem);
+  font-weight: 480;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.vm-card__value--sm { font-size: clamp(1.125rem, 3.6cqi, 1.5rem); }
+.vm-card__meta { color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+.vm-card--over.is-hot .vm-card__value { color: var(--danger); }
+
+/* Overdue beacon: a dot with a ring that keeps radiating */
+.vm-beacon {
+  position: relative;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.vm-beacon::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem;
+  border-radius: 50%;
+  background: var(--danger);
+  opacity: 0;
+  animation: vm-beacon 1.8s var(--ease-out) infinite;
+}
+@keyframes vm-beacon {
+  0% { transform: scale(0.5); opacity: 0.55; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+/* ---------- Overview: lists + spend ---------- */
+
+.vm-ov-grid { display: grid; gap: var(--space-3, 0.75rem); }
+@container (min-width: 46rem) {
+  .vm-ov-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vm-panel--spend { grid-column: 1 / -1; }
+}
+@container (min-width: 70rem) {
+  .vm-ov-grid { grid-template-columns: 1fr 1fr 0.9fr; }
+  .vm-panel--spend { grid-column: auto; }
+}
+
+.vm-panel {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-5, 1.5rem);
+  min-width: 0;
+}
+.vm-panel__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3, 0.75rem); }
+.vm-panel__title { font-size: var(--step-1, 1.25rem); font-weight: 600; letter-spacing: -0.01em; }
+.vm-panel__count {
+  min-width: 1.75rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-2);
+  font-size: var(--step--1, 0.875rem);
+  font-weight: 650;
+  text-align: center;
+}
+.vm-panel--over .vm-panel__count { background: color-mix(in srgb, var(--danger) 16%, var(--surface)); color: var(--danger); }
+.vm-panel__none { color: var(--ink-2); }
+
+.vm-list { display: grid; gap: var(--space-2, 0.5rem); }
+.vm-li {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  border-radius: var(--radius-m, 1.25rem);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.vm-li__who, .vm-li__amt { display: grid; min-width: 0; }
+.vm-li__who span, .vm-li__amt span { color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+.vm-li__who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-li__amt { text-align: right; }
+.vm-li__amt .is-danger { color: var(--danger); font-weight: 600; }
+
+/* Radial gauge: arc grows from 12 o'clock */
+.vm-gauge { width: 2.75rem; height: 2.75rem; }
+.vm-gauge__track { fill: none; stroke: var(--surface-2); stroke-width: 5; }
+.vm-gauge__arc {
+  fill: none;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: var(--g) 100;
+  transform: rotate(-90deg);
+  transform-origin: 22px 22px;
+  animation: vm-arc 900ms var(--ease-out) both;
+}
+.vm-gauge--soon .vm-gauge__arc { stroke: var(--accent); }
+.vm-gauge--over .vm-gauge__arc { stroke: var(--danger); }
+.vm-gauge__t { fill: var(--ink); font-size: 11px; font-weight: 700; }
+@keyframes vm-arc { from { stroke-dasharray: 0 100; } }
+
+.vm-spend__value { font-family: var(--font-display); font-size: var(--step-2, 1.75rem); font-weight: 480; letter-spacing: -0.02em; }
+.vm-spend__delta { color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+
+.vm-spark { position: relative; height: 4.5rem; margin-top: var(--space-2, 0.5rem); }
+.vm-spark svg { width: 100%; height: 3.25rem; overflow: visible; }
+.vm-spark__area { fill: color-mix(in srgb, var(--accent) 14%, transparent); }
+.vm-spark__line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.vm-spark svg { animation: vm-draw 1.1s var(--ease-out) both; }
+@keyframes vm-draw { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.vm-spark__dot {
+  position: absolute;
+  width: 0.625rem;
+  height: 0.625rem;
+  margin: -0.3125rem 0 0 -0.3125rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--surface);
+}
+.vm-spark__months {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+}
+
+/* ---------- Invoices: filters ---------- */
+
+.vm-filters { display: grid; gap: var(--space-2, 0.5rem); }
+.vm-chips {
+  display: flex;
+  gap: var(--space-2, 0.5rem);
+  overflow-x: auto;
+  padding: 0.25rem 0.125rem;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+  mask-image: linear-gradient(to right, var(--ink) calc(100% - 1.5rem), transparent);
+}
+.vm-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 0.5rem);
+  min-height: 2.5rem;
+  padding: 0 var(--space-4, 1rem);
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--step--1, 0.875rem);
+  font-weight: 600;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  transition: background-color var(--dur-fast, 180ms) ease, color var(--dur-fast, 180ms) ease, transform var(--dur-press, 140ms) var(--ease-out);
+}
+.vm-chip:active { transform: scale(0.96); }
+.vm-chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.vm-chip__n {
+  min-width: 1.4rem;
+  padding: 0 0.35rem;
+  border-radius: var(--radius-full, 999px);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 0.75rem;
+  text-align: center;
+}
+@media (hover: hover) and (pointer: fine) {
+  .vm-chip[aria-pressed="false"]:hover { background: color-mix(in srgb, var(--surface-2) 82%, var(--ink)); }
+}
+.vm-count { color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+
+/* ---------- Invoices: table ---------- */
+
+.vm-tablewrap { padding: var(--space-2, 0.5rem); container-type: inline-size; }
+.vm-table { width: 100%; border-collapse: separate; border-spacing: 0 0.375rem; }
+.vm-table th {
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem) 0;
+  text-align: left;
+  font-weight: 600;
+}
+.vm-table .is-num { text-align: right; }
+.vm-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: var(--step--1, 0.875rem);
+  font-weight: 600;
+}
+.vm-sort__i { width: 0.625rem; height: 0.625rem; fill: none; stroke: currentColor; stroke-width: 1.5; opacity: 0.5; transition: transform var(--dur-fast, 180ms) var(--ease-out), opacity var(--dur-fast, 180ms) ease; }
+th[aria-sort] .vm-sort { color: var(--ink); }
+th[aria-sort] .vm-sort__i { opacity: 1; }
+th[aria-sort="descending"] .vm-sort__i { transform: rotate(180deg); }
+
+.vm-row td {
+  padding: var(--space-3, 0.75rem);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  vertical-align: middle;
+  transition: background-color 400ms ease;
+}
+.vm-row td:first-child { border-radius: var(--radius-m, 1.25rem) 0 0 var(--radius-m, 1.25rem); }
+.vm-row td:last-child { border-radius: 0 var(--radius-m, 1.25rem) var(--radius-m, 1.25rem) 0; }
+.vm-c-no, .vm-c-due { min-width: 0; }
+.vm-c-no strong, .vm-c-due strong { display: block; }
+.vm-c-no span, .vm-c-due span { display: block; color: var(--ink-2); font-size: var(--step--1, 0.875rem); }
+.vm-c-amt { font-weight: 650; white-space: nowrap; }
+.vm-c-pay { width: 3.75rem; text-align: center; }
+.vm-th-pay { width: 3.75rem; }
+
+/* Due date emphasis follows the state */
+.vm-row.is-overdue .vm-c-due strong, .vm-row.is-overdue .vm-c-due span { color: var(--danger); }
+.vm-row.is-overdue .vm-c-due strong { font-weight: 700; }
+.vm-row.is-due_soon .vm-c-due span { color: var(--ink); font-weight: 600; }
+.vm-row.is-overdue td { background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.vm-row.is-paid td { background: color-mix(in srgb, var(--surface) 45%, transparent); }
+.vm-row.is-paid .vm-c-amt { color: var(--ink-2); }
+.vm-row.is-just-paid td { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); }
+.vm-none { padding: var(--space-6, 2rem); text-align: center; color: var(--ink-2); }
+
+/* State badges */
+.vm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  border-radius: var(--radius-full, 999px);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.vm-badge::before { content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: currentColor; }
+.vm-badge.is-overdue { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); color: var(--danger); }
+.vm-badge.is-due_soon { background: color-mix(in srgb, var(--accent) 24%, var(--surface)); color: var(--ink); }
+.vm-badge.is-due_soon::before { background: var(--accent); }
+.vm-badge.is-paid { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); }
+
+/* ---------- Press-and-hold pay control ---------- */
+
+.vm-hold {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform var(--dur-press, 140ms) var(--ease-out), background-color 200ms ease;
+}
+/* Ring: a conic fill masked to a band; @property makes --vm-p animatable */
+.vm-hold__ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  --vm-p: 0;
+  background: conic-gradient(var(--accent) calc(var(--vm-p) * 1turn), transparent 0);
+  transition: --vm-p 220ms var(--ease-out);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), var(--ink) calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), var(--ink) calc(100% - 3px));
+  pointer-events: none;
+}
+.vm-hold__i {
+  width: 1.125rem;
+  height: 1.125rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 200ms var(--ease-out);
+}
+.vm-hold.is-holding { transform: scale(0.94); }
+.vm-hold.is-holding .vm-hold__ring { --vm-p: 1; transition: --vm-p 700ms linear; }
+.vm-hold.is-holding .vm-hold__i { transform: scale(1.15); }
+/* Enter pressed once: half ring + accent fill waits for confirmation */
+.vm-hold.is-armed { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+.vm-hold.is-armed .vm-hold__ring { --vm-p: 0.5; }
+.vm-hold.is-sending { background: var(--accent); color: var(--on-accent); }
+.vm-hold.is-sending .vm-hold__ring { --vm-p: 0.28; transition: --vm-p 260ms var(--ease-out); }
+.vm-hold.is-sending .vm-hold__ring { animation: vm-spin 900ms linear infinite; }
+@keyframes vm-spin { to { transform: rotate(1turn); } }
+.vm-hold:focus-visible { outline: 2px solid var(--ring, var(--ink)); outline-offset: 4px; }
+@media (hover: hover) and (pointer: fine) {
+  .vm-hold:not(.is-holding):not(.is-sending):hover { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+}
+/* No @property support: show progress as a solid fill instead of a sweep */
+@supports not (background: conic-gradient(currentColor 0turn, transparent 0)) {
+  .vm-hold.is-holding { background: var(--accent); color: var(--on-accent); }
+}
+
+.vm-paid { display: inline-grid; place-items: center; width: 2.75rem; height: 2.75rem; color: var(--ok); }
+.vm-paid svg { width: 1.25rem; height: 1.25rem; }
+.vm-ro { color: var(--ink-2); font-size: 0.75rem; }
+
+/* View transition for the paid row and for sorting */
+::view-transition-group(vm-paying) { animation-duration: 380ms; animation-timing-function: var(--ease-out); }
+::view-transition-old(vm-paying) { animation: vm-vt-out 220ms ease both; }
+::view-transition-new(vm-paying) { animation: vm-vt-in 380ms var(--ease-out) both; }
+@keyframes vm-vt-out { to { opacity: 0; transform: scale(0.985); } }
+@keyframes vm-vt-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* Narrow containers: each row becomes a compact card */
+@container (max-width: 40rem) {
+  .vm-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .vm-table, .vm-table tbody { display: block; }
+  .vm-table tbody { display: grid; gap: var(--space-2, 0.5rem); }
+  .vm-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "no amt pay" "due state pay";
+    align-items: center;
+    gap: 0.25rem var(--space-3, 0.75rem);
+    padding: var(--space-3, 0.75rem);
+    border-radius: var(--radius-m, 1.25rem);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+  }
+  .vm-row.is-overdue { background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+  .vm-row.is-just-paid { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); }
+  .vm-row td { padding: 0; background: none !important; border-radius: 0 !important; }
+  .vm-c-no { grid-area: no; }
+  .vm-c-due { grid-area: due; }
+  .vm-c-amt { grid-area: amt; text-align: right; }
+  .vm-c-state { grid-area: state; justify-self: end; }
+  .vm-c-pay { grid-area: pay; width: auto; }
+  .vm-c-no span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* ---------- Payments timeline ---------- */
+
+.vm-timeline { display: grid; gap: var(--space-4, 1rem); }
+.vm-month { padding: var(--space-5, 1.5rem); }
+.vm-month__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1, 0.25rem) var(--space-4, 1rem);
+  margin-bottom: var(--space-4, 1rem);
+}
+.vm-month__title { font-family: var(--font-display); font-size: var(--step-2, 1.75rem); font-weight: 480; letter-spacing: var(--tracking-head, -0.02em); }
+.vm-month__sum { color: var(--ink-2); font-weight: 600; }
+
+.vm-tl { position: relative; display: grid; gap: var(--space-3, 0.75rem); }
+/* The spine: a filled track behind the icons */
+.vm-tl::before {
+  content: "";
+  position: absolute;
+  left: calc(1.25rem - 1px);
+  top: 1.25rem;
+  bottom: 1.25rem;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--surface-2);
+}
+.vm-tl__item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+  grid-template-areas: "icon main amt" "icon run run";
+  align-items: center;
+  gap: 0.125rem var(--space-3, 0.75rem);
+}
+.vm-tl__icon {
+  grid-area: icon;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ok);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ok) 30%, transparent);
+}
+.vm-tl__icon svg { width: 1.125rem; height: 1.125rem; }
+.vm-tl__main { grid-area: main; display: grid; min-width: 0; }
+.vm-tl__main span { color: var(--ink-2); font-size: var(--step--1, 0.875rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-tl__amt { grid-area: amt; display: grid; text-align: right; }
+.vm-tl__amt strong { color: var(--ok); }
+.vm-tl__amt span { color: var(--ink-2); font-size: 0.8125rem; }
+.vm-tl__run { grid-area: run; color: var(--ink-2); font-size: 0.8125rem; }
+@container (max-width: 26rem) {
+  .vm-tl__item { grid-template-areas: "icon main main" "icon amt amt" "icon run run"; }
+  .vm-tl__amt { text-align: left; }
+}
+
+/* ---------- Entrances ---------- */
+
+/* Cards and panels rise in once, staggered */
+@media (prefers-reduced-motion: no-preference) {
+  .vm-body > * { animation: vm-rise 520ms var(--ease-out) both; }
+  .vm-cards > *, .vm-ov-grid > * { animation: vm-rise 560ms var(--ease-out) both; }
+  .vm-cards > :nth-child(2), .vm-ov-grid > :nth-child(2) { animation-delay: 60ms; }
+  .vm-cards > :nth-child(3), .vm-ov-grid > :nth-child(3) { animation-delay: 120ms; }
+  .vm-cards > :nth-child(4) { animation-delay: 180ms; }
+}
+@keyframes vm-rise { from { opacity: 0; transform: translateY(14px); } }
+
+/* Scroll-driven reveal for long lists, where supported */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .vm-tl__item, .vm-month {
+      animation: vm-reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 60%;
+    }
+  }
+}
+@keyframes vm-reveal { from { opacity: 0; transform: translateY(18px) scale(0.99); } }
+
+/* Theme switch running: freeze motion for clean snapshots */
+html[data-vt] .vm * { animation-play-state: paused !important; transition: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vm-skel span, .vm-empty__dot, .vm-beacon::after, .vm-gauge__arc, .vm-spark svg { animation: none; }
+  .vm-beacon::after { opacity: 0.35; transform: scale(1.6); }
+  .vm-hold, .vm-hold.is-holding { transform: none; }
+  .vm-hold.is-holding .vm-hold__i { transform: none; }
+  .vm-hold.is-sending .vm-hold__ring { animation: none; }
+  .vm-chip:active, .vm-action:active { transform: none; }
+  ::view-transition-group(vm-paying), ::view-transition-old(vm-paying), ::view-transition-new(vm-paying) { animation: none; }
+}

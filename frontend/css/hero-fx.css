@@ -1,0 +1,127 @@
+/* ==========================================================================
+   Orbix hero effects (driven by js/hero-fx.js).
+   Kill switch: every effect rule is scoped to html[data-fx="on"], which the
+   <head> script sets unless ?fx=off or prefers-reduced-motion. With effects
+   off the page is the plain, complete hero from base.css.
+   ========================================================================== */
+
+/* ---------- Knobs (tune here) ---------- */
+:root {
+  --fx-word-stagger: 70ms;     /* delay between headline words */
+  --fx-word-dur: 1000ms;       /* each word's rise */
+  --fx-word-rise: 112%;        /* how far below its line a word starts */
+  --fx-nav-dur: 420ms;         /* nav hide/show */
+  --fx-progress-h: 2px;        /* scroll progress line */
+}
+
+/* ---------- Static field: always behind the hero, replaced by WebGL when it runs ---------- */
+#hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    /* taste-skill-ignore: the brief asks for a static CSS gradient fallback to the shader */
+    radial-gradient(42rem 32rem at 80% 46%, color-mix(in srgb, var(--accent) calc(var(--fx-glow) * 100%), transparent), transparent 70%), /* taste-skill-ignore */
+    radial-gradient(30rem 24rem at 12% 8%, color-mix(in srgb, var(--ink-2) 7%, transparent), transparent 72%); /* taste-skill-ignore */
+  transition: opacity 900ms var(--ease-out);   /* cross-fades into the WebGL field */
+}
+html.fx-gl #hero::before { opacity: 0; }
+
+.hero-fx-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 900ms var(--ease-out);
+}
+.hero-fx-canvas.is-ready { opacity: 1; }
+
+/* ---------- Kinetic headline ---------- */
+/* Until the split runs, the headline waits invisibly (space reserved: no shift).
+   Failsafe: shown after 1.2s even if the script never runs. */
+html.fx-pending[data-fx="on"] .hero__title {
+  opacity: 0;
+  animation: fx-show 1ms linear 1.2s forwards;
+}
+@keyframes fx-show { to { opacity: 1; } }
+
+html[data-fx="on"] .hero__title.is-split { animation: none; opacity: 1; contain: layout; }
+
+.fx-word {
+  display: inline-block;
+  /* A mask that hugs the line but leaves room for ascenders, descenders and
+     the comma, so nothing is cropped once the word has landed. */
+  clip-path: inset(-0.3em -0.25em -0.24em -0.25em);
+}
+.fx-word__in {
+  display: inline-block;
+  translate: 0 var(--fx-word-rise);
+  animation: fx-word-rise var(--fx-word-dur) var(--ease-out) both;
+  animation-delay: calc(120ms + var(--w, 0) * var(--fx-word-stagger));
+}
+@keyframes fx-word-rise {
+  0% { translate: 0 var(--fx-word-rise); opacity: 0; }
+  40% { opacity: 1; }                      /* no sliver can show, whatever the font metrics */
+  100% { translate: 0 0; opacity: 1; }
+}
+/* After the reveal the mask comes off so weight shifts never clip */
+.hero__title.is-landed .fx-word { clip-path: none; }
+.hero__title.is-landed .fx-word__in { animation: none; translate: none; }
+
+/* ---------- Magnetic buttons (translate composes with press scale) ---------- */
+html[data-fx="on"] [data-fx-magnet] { will-change: translate; }
+
+/* ---------- Tilted glass with a moving specular highlight ---------- */
+html[data-fx="on"] [data-fx-tilt] {
+  position: relative;
+  transform-origin: 50% 50%;
+}
+html[data-fx="on"] [data-fx-tilt]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: var(--fx-glare, 0);
+  background: radial-gradient(24rem circle at var(--fx-mx, 50%) var(--fx-my, 0%), var(--fx-spec), transparent 60%); /* taste-skill-ignore: specular highlight from the brief */
+  mix-blend-mode: soft-light;
+}
+[data-theme="dark"] [data-fx-tilt]::after { mix-blend-mode: screen; }
+
+/* ---------- Nav: hides on scroll down, returns on scroll up, glass intensifies ---------- */
+html[data-fx="on"] .site-nav {
+  transition:
+    transform var(--fx-nav-dur) var(--ease-drawer),
+    background-color 300ms ease,
+    backdrop-filter 300ms ease;
+}
+/* Leave the progress line in view while the bar is tucked away */
+html[data-fx="on"] .site-nav.is-hidden { transform: translateY(calc(-100% + var(--fx-progress-h))); }
+html[data-fx="on"] .site-nav.is-scrolled {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.5)) saturate(1.7); /* taste-skill-ignore: brief asks glass to intensify */
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.5)) saturate(1.7); /* taste-skill-ignore */
+}
+html[data-vt] .site-nav.is-scrolled {
+  -webkit-backdrop-filter: none; /* taste-skill-ignore: removes blur */
+  backdrop-filter: none; /* taste-skill-ignore: removes blur */
+}
+
+.nav-progress { display: none; }
+html[data-fx="on"] .nav-progress {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: var(--fx-progress-h);
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  pointer-events: none;
+}

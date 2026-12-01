@@ -1,0 +1,527 @@
+/* ==========================================================================
+   Orbix app shell. Colour only from tokens.css variables; glass from glass.css.
+   Newer CSS is feature-detected: @property, container queries, scroll-driven
+   animations, anchor positioning, @starting-style, popover. Every one has a
+   plain fallback.
+   ========================================================================== */
+
+/* ---------- Tunables ---------- */
+:root {
+  --wheel-r: min(clamp(220px, 40vh, 400px), 34vw);   /* dial radius */
+  --wheel-ring: 18px;                                  /* tick band width */
+  --stage-left: max(calc(var(--wheel-r) + 3rem), calc(var(--wheel-r) * 0.72 + 12rem));
+  --topbar-h: 4rem;
+  --stage-max: 72rem;
+  --view-spin: 4deg;                                   /* view transition tilt */
+}
+@media (max-width: 719.98px) {
+  :root {
+    --wheel-r: min(44vw, 30vh, 210px);
+    --stage-left: var(--gutter);
+  }
+}
+
+[hidden] { display: none !important; }
+
+body.app { min-height: 100svh; overflow-x: clip; }
+
+/* ---------- Top bar (glass fades in as the page scrolls) ---------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  isolation: isolate;
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--gutter);
+}
+.topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.5); /* taste-skill-ignore: app chrome, brief asks for glass */
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.5); /* taste-skill-ignore */
+  box-shadow: inset 0 -1px 0 var(--glass-edge); /* taste-skill-ignore: bottom edge of the bar */
+}
+@supports (animation-timeline: scroll()) {
+  .topbar::before {
+    opacity: 0;
+    animation: app-fade-in linear both;
+    animation-timeline: scroll(root block);
+    animation-range: 0 96px;
+  }
+}
+@keyframes app-fade-in { to { opacity: 1; } }
+html[data-vt] .topbar::before { -webkit-backdrop-filter: none; backdrop-filter: none; } /* taste-skill-ignore: removes blur */
+.topbar__mark { flex: none; }
+@media (max-width: 26.24em) {
+  .topbar__mark span { display: none; }   /* the link keeps its aria-label */
+  .topbar { gap: var(--space-3); }
+}
+.topbar__end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
+
+/* ---------- Company switcher ---------- */
+.company { position: relative; flex: 0 1 auto; min-width: 0; }
+.company__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(22rem, 100%);
+  min-height: 2.75rem;
+  padding: 0 var(--space-4) 0 var(--space-3);
+  border-radius: var(--radius-full);
+  color: var(--ink);
+  text-align: left;
+  anchor-name: --company;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+.company__chip:active { transform: scale(0.97); }
+.company__chip[disabled] { cursor: progress; }
+.company__dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--accent); flex: none; }
+.company__text { display: grid; min-width: 0; line-height: 1.15; }
+.company__name { font-weight: 600; font-size: var(--step--1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.company__role { font-size: 0.8125rem; color: var(--ink-2); }
+.company__role:empty { display: none; }
+.company__caret { width: 1rem; height: 1rem; flex: none; color: var(--ink-2); transition: rotate var(--dur-fast) var(--ease-out); }
+.company__chip[aria-expanded="true"] .company__caret { rotate: 180deg; }
+
+.company__pop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(22rem, calc(100vw - 2 * var(--gutter)));
+  max-height: min(32rem, calc(100svh - var(--topbar-h) - 2rem));
+  overflow: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-l);
+  color: var(--ink);
+  box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-shine); /* taste-skill-ignore: floating popover */
+}
+.company__pop.glass { background: color-mix(in srgb, var(--surface) 86%, transparent); }
+/* Anchor positioning where supported; shell.js places it otherwise */
+@supports (anchor-name: --x) {
+  .company__pop {
+    position-anchor: --company;
+    top: anchor(bottom);
+    left: anchor(left);
+    margin-top: var(--space-2);
+    position-try-fallbacks: flip-inline;
+  }
+}
+/* Popover entrance from the chip */
+.company__pop {
+  transform-origin: top left;
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 220ms var(--ease-out),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+@supports selector(:popover-open) {
+  .company__pop:not(:popover-open) { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  @starting-style {
+    .company__pop:popover-open { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  }
+}
+@supports not selector(:popover-open) {
+  .company__pop { display: none; z-index: 60; }
+  .company__pop.is-open { display: block; }
+}
+.company__heading { padding: var(--space-2) var(--space-3); font-size: 0.8125rem; color: var(--ink-2); }
+.company__list { display: grid; gap: 2px; }
+.company__item {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  transition: background-color var(--dur-fast) ease;
+}
+.company__item-name { font-weight: 600; overflow-wrap: anywhere; }
+.company__item-role { font-size: 0.8125rem; color: var(--ink-2); white-space: nowrap; }
+.company__item[aria-current="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+.company__item[aria-current="true"] .company__item-name::after {
+  content: "";
+  display: inline-block;
+  width: 0.4rem; height: 0.4rem;
+  margin-left: var(--space-2);
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 0.15em;
+}
+@media (hover: hover) and (pointer: fine) {
+  .company__item:hover { background: var(--surface-2); }
+}
+.company__empty { padding: var(--space-3); color: var(--ink-2); font-size: var(--step--1); }
+.company__new {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+.company__new svg { width: 1rem; height: 1rem; }
+.company__form { display: grid; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-2); }
+.field__opt { font-weight: 400; color: var(--ink-2); }
+.company__error { min-height: 1.2em; color: var(--danger); font-size: var(--step--1); font-weight: 600; }
+.company__error:empty { min-height: 0; }
+.company__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+
+/* ==========================================================================
+   The wheel
+   ========================================================================== */
+@property --wheel-glow {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0.8;
+}
+
+.wheel {
+  position: fixed;
+  z-index: 30;
+  left: 0;
+  top: calc(50% - var(--wheel-r));
+  width: var(--wheel-r);
+  height: calc(var(--wheel-r) * 2);
+  touch-action: none;                 /* drags and swipes turn the dial, not the page */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.wheel__dial {
+  position: absolute;
+  left: calc(var(--wheel-r) * -1);
+  top: 0;
+  width: calc(var(--wheel-r) * 2);
+  height: calc(var(--wheel-r) * 2);
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.wheel__dial.glass { background: color-mix(in srgb, var(--glass-bg) 92%, transparent); }
+
+/* Long ticks on each item, fine ticks every quarter step; both turn with the dial */
+.wheel__ticks {
+  --tick-from: 90deg;                 /* 0deg of the conic is 12 o'clock; items rest at 3 */
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from var(--tick-from), /* taste-skill-ignore: draws the dial tick marks (brief) */
+    color-mix(in srgb, var(--ink-2) 72%, transparent) 0deg 0.55deg, transparent 0.55deg 22deg);
+  -webkit-mask: radial-gradient(circle, transparent calc(var(--wheel-r) - var(--wheel-ring)), #000 calc(var(--wheel-r) - var(--wheel-ring) + 1px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+  mask: radial-gradient(circle, transparent calc(var(--wheel-r) - var(--wheel-ring)), #000 calc(var(--wheel-r) - var(--wheel-ring) + 1px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+  will-change: transform;
+}
+.wheel__ticks::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from var(--tick-from), /* taste-skill-ignore: draws the dial tick marks (brief) */
+    color-mix(in srgb, var(--ink-2) 40%, transparent) 0deg 0.3deg, transparent 0.3deg 5.5deg);
+  -webkit-mask: radial-gradient(circle, transparent calc(var(--wheel-r) - 11px), #000 calc(var(--wheel-r) - 10px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+  mask: radial-gradient(circle, transparent calc(var(--wheel-r) - 11px), #000 calc(var(--wheel-r) - 10px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+}
+
+/* Soft accent glow where the active item rests; breathes slowly */
+.wheel__glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at var(--glow-at, 100% 50%), /* taste-skill-ignore: brief asks for a soft accent glow */
+    color-mix(in srgb, var(--accent) calc(var(--wheel-glow) * 30%), transparent), transparent 44%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wheel__glow { animation: wheel-breathe 5.5s var(--ease-in-out) infinite alternate; }
+}
+@keyframes wheel-breathe { from { --wheel-glow: 0.6; } to { --wheel-glow: 1; } }
+html[data-vt] .wheel__glow { animation-play-state: paused; }   /* venom running: hold still */
+
+/* The bead on the rim marks the active position */
+.wheel__notch {
+  position: absolute;
+  left: var(--wheel-r);
+  top: var(--wheel-r);
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.wheel__list {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  outline: none;
+  cursor: grab;
+}
+.wheel__list:active { cursor: grabbing; }
+.wheel__opt {
+  --near: 0;
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  height: 2.5rem;
+  margin: -1.25rem 0 0 -1.25rem;      /* the icon's centre sits on the arc point */
+  transform-origin: 1.25rem 50%;
+  color: var(--ink-2);
+  cursor: pointer;
+  will-change: transform, opacity;
+}
+.wheel__icon {
+  opacity: var(--fade, 1);
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  color: var(--ink);
+  transition: background-color var(--dur-base) ease, color var(--dur-base) ease;
+}
+.wheel__icon svg { width: 1.25rem; height: 1.25rem; }
+.wheel__label {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  color: var(--ink-2);                /* full colour, never faded: AA at every position */
+  opacity: var(--label-o, 1);         /* only hidden outright beyond two steps */
+}
+.wheel__opt[aria-selected="true"] .wheel__label { color: var(--ink); }
+.wheel__opt[aria-selected="true"] .wheel__icon { background: var(--accent); color: var(--on-accent); }
+.wheel__opt[aria-selected="true"] .wheel__label { font-family: var(--font-display); font-weight: 520; font-size: 1.0625rem; }
+.wheel__list:focus-visible .wheel__opt[aria-selected="true"] .wheel__icon {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .wheel__opt:hover .wheel__icon { background: var(--surface); }
+  .wheel__opt[aria-selected="true"]:hover .wheel__icon { background: var(--accent); }
+}
+
+/* ---------- Under 720px: an arc on the bottom edge ---------- */
+@media (max-width: 719.98px) {
+  .wheel {
+    left: 50%;
+    top: auto;
+    bottom: 0;
+    width: calc(var(--wheel-r) * 2);
+    height: var(--wheel-r);
+    translate: -50% 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .wheel__dial { left: 0; top: 0; }
+  .wheel__ticks { --tick-from: 0deg; }
+  .wheel__glow { --glow-at: 50% 0%; }
+  .wheel__notch { left: var(--wheel-r); top: 0; }
+  .wheel__opt { margin: -1.25rem 0 0 -1.25rem; width: 2.5rem; transform-origin: 50% 50%; }
+  .wheel__label {
+    position: absolute;
+    top: 2.85rem;
+    left: 50%;
+    translate: -50% 0;
+    font-size: 0.8125rem;
+    opacity: clamp(0, calc(var(--near) * 1.6 - 0.6), 1);   /* only the active label reads */
+  }
+  .wheel__opt[aria-selected="true"] .wheel__label { font-size: 0.875rem; }
+}
+
+/* ==========================================================================
+   Stage: the active view
+   ========================================================================== */
+.stage {
+  margin-left: var(--stage-left);
+  padding: var(--space-6) var(--gutter) var(--space-9);
+  max-width: calc(var(--stage-max) + var(--stage-left) + var(--gutter));
+  outline: none;
+}
+@media (max-width: 719.98px) {
+  .stage { padding-bottom: calc(var(--wheel-r) + var(--space-7)); }
+}
+.stage__head { margin-bottom: var(--space-6); }
+.stage__title {
+  font-family: var(--font-display);
+  font-size: var(--step-3);
+  font-weight: 440;
+  line-height: 1.02;
+  letter-spacing: var(--tracking-display);
+}
+.stage__company { margin-top: var(--space-2); color: var(--ink-2); }
+.stage__company:empty { display: none; }
+.stage__body {
+  container-type: inline-size;
+  container-name: view;              /* views can use @container view (...) */
+}
+
+/* Loading, empty, "coming online" and error states */
+.state {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  max-width: 34rem;
+  padding: var(--space-7) 0;
+}
+.state h2 { font-family: var(--font-display); font-size: var(--step-2); font-weight: 460; letter-spacing: var(--tracking-head); line-height: 1.15; }
+.state p { color: var(--ink-2); }
+.state .btn { margin-top: var(--space-2); }
+.state__orb {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, color-mix(in srgb, var(--accent) 55%, var(--surface)), var(--accent)); /* taste-skill-ignore: the Orbix bead */
+}
+.state--error .state__orb { background: var(--danger); }
+.state--soon .state__orb { background: color-mix(in srgb, var(--accent) 35%, var(--surface-2)); }
+@media (prefers-reduced-motion: no-preference) {
+  .state--loading .state__orb,
+  .state--soon .state__orb { animation: orb-breathe 1.8s var(--ease-in-out) infinite alternate; }
+}
+@keyframes orb-breathe { from { scale: 0.88; opacity: 0.7; } to { scale: 1; opacity: 1; } }
+
+.noscript { margin: var(--space-8) var(--gutter); }
+
+/* ---------- Account view (rendered by shell.js) ---------- */
+.acct { display: grid; gap: var(--space-5); }
+@container view (min-width: 46rem) {
+  .acct { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); align-items: start; }
+}
+.acct__card { padding: var(--space-6); border-radius: var(--radius-l); background: var(--surface); }
+.acct__card.glass { background: color-mix(in srgb, var(--glass-bg) 100%, transparent); }
+.acct__name { font-family: var(--font-display); font-size: var(--step-2); font-weight: 460; letter-spacing: var(--tracking-head); line-height: 1.15; overflow-wrap: anywhere; }
+.acct__email { margin-top: var(--space-1); color: var(--ink-2); overflow-wrap: anywhere; }
+.acct__email:empty { display: none; }
+.acct__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+.acct__badge::before { content: ""; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--accent); }
+.acct__note { margin-top: var(--space-3); color: var(--ink-2); font-size: var(--step--1); max-width: 40ch; }
+.acct__logout { margin-top: var(--space-5); }
+.acct__h { font-size: var(--step-1); font-weight: 600; letter-spacing: -0.01em; margin-bottom: var(--space-4); }
+.acct__list { display: grid; gap: var(--space-2); }
+.acct__co {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 3.25rem;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-radius: var(--radius-m);
+  background: var(--surface-2);
+}
+.acct__co.is-current { background: color-mix(in srgb, var(--accent) 14%, var(--surface-2)); }
+.acct__co-name { font-weight: 600; overflow-wrap: anywhere; }
+.acct__co-role { color: var(--ink-2); font-size: var(--step--1); }
+.acct__co-tag { padding-right: var(--space-3); font-size: var(--step--1); font-weight: 600; }
+.acct__new { margin-top: var(--space-4); padding-inline: 0; }
+
+/* ---------- Toasts ---------- */
+.toasts {
+  position: fixed;
+  z-index: 70;
+  right: var(--gutter);
+  bottom: var(--gutter);
+  display: grid;
+  gap: var(--space-2);
+  justify-items: end;
+  pointer-events: none;
+}
+@media (max-width: 719.98px) {
+  .toasts { left: var(--gutter); bottom: calc(var(--wheel-r) + var(--space-4)); justify-items: center; }
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(26rem, 100%);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-full);
+  color: var(--ink);
+  font-size: var(--step--1);
+  font-weight: 500;
+  pointer-events: auto;
+  box-shadow: var(--shadow-float), inset 0 1px 0 var(--glass-shine); /* taste-skill-ignore: floating toast */
+  transition: opacity 200ms ease, translate 260ms var(--ease-out);
+}
+.toast.glass { background: color-mix(in srgb, var(--surface) 88%, transparent); }
+@starting-style { .toast { opacity: 0; translate: 0 10px; } }
+.toast.is-leaving { opacity: 0; translate: 0 6px; }
+.toast__dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; flex: none; background: var(--ok); }
+.toast--error .toast__dot { background: var(--danger); }
+
+/* ==========================================================================
+   View transitions: content tilts around the wheel's centre, in the
+   direction of the spin. Only while html.vt-view is set (never during the
+   venom theme switch, so nothing escapes its mask).
+   ========================================================================== */
+html.vt-view:not([data-vt]) .stage { view-transition-name: app-view; }
+html.vt-view:not([data-vt])::view-transition-old(root),
+html.vt-view:not([data-vt])::view-transition-new(root) { animation: none; }
+html.vt-view:not([data-vt]) { --spin-sign: 1; }
+html.vt-view[data-spin="back"]:not([data-vt]) { --spin-sign: -1; }
+html.vt-view:not([data-vt])::view-transition-group(app-view) {
+  animation-duration: 420ms;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+html.vt-view:not([data-vt])::view-transition-old(app-view),
+html.vt-view:not([data-vt])::view-transition-new(app-view) {
+  /* pivot at the wheel's centre: the left screen edge, mid-height */
+  transform-origin: calc(var(--stage-left) * -1) calc(50vh - var(--topbar-h));
+  mix-blend-mode: normal;
+}
+html.vt-view:not([data-vt])::view-transition-old(app-view) { animation: view-out 220ms cubic-bezier(0.77, 0, 0.175, 1) both; }
+html.vt-view:not([data-vt])::view-transition-new(app-view) { animation: view-in 440ms cubic-bezier(0.23, 1, 0.32, 1) 60ms both; }
+@keyframes view-out {
+  to { opacity: 0; rotate: calc(var(--spin-sign) * var(--view-spin) * -1); filter: blur(2px); }
+}
+@keyframes view-in {
+  from { opacity: 0; rotate: calc(var(--spin-sign) * var(--view-spin)); filter: blur(2px); }
+}
+@media (max-width: 719.98px) {
+  /* On the arc the pivot sits below the screen, centred */
+  html.vt-view:not([data-vt])::view-transition-old(app-view),
+  html.vt-view:not([data-vt])::view-transition-new(app-view) { transform-origin: 50% calc(100vh + 30vh); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.vt-view:not([data-vt])::view-transition-group(*),
+  html.vt-view:not([data-vt])::view-transition-old(*),
+  html.vt-view:not([data-vt])::view-transition-new(*) { animation: none !important; }
+}
+
+/* Venom guard: while the theme switch runs, no element may carry its own
+   view-transition-name, or it would escape the venom mask. (views-setup.css
+   names .oxv-confirm permanently; this keeps the theme switch whole.) */
+html[data-vt] * { view-transition-name: none !important; }

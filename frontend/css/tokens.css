@@ -1,0 +1,110 @@
+/* ==========================================================================
+   Orbix design tokens. Colour lives ONLY here, as CSS variables.
+   Other stylesheets reference these exact names; never hard-code colour.
+   ========================================================================== */
+
+:root {
+  /* Type families: self-hosted variable fonts (see base.css @font-face) */
+  --font-display: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-text: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  /* Type scale: two sizes do most of the work (huge display, calm text) */
+  --step--1: 0.875rem;                          /* 14px  small print */
+  --step-0: 1.0625rem;                          /* 17px  body */
+  --step-1: 1.25rem;                            /* 20px  lead */
+  --step-2: clamp(1.5rem, 1.1rem + 1.2vw, 2rem);      /* sub-heads */
+  --step-3: clamp(2.25rem, 1.4rem + 3vw, 3.5rem);     /* section heads */
+  --step-4: clamp(2.75rem, 1.2rem + 6.2vw, 6rem);     /* hero display, max 6rem */
+
+  --leading-tight: 0.98;
+  --leading-snug: 1.2;
+  --leading-body: 1.55;
+  --tracking-display: -0.035em;
+  --tracking-head: -0.02em;
+  --measure: 62ch;
+
+  /* Spacing scale (4px base) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --space-9: 7.5rem;      /* section gap, desktop */
+  --space-10: 11rem;
+
+  --gutter: clamp(1.25rem, 0.6rem + 2.6vw, 2.5rem);  /* outer page margin */
+  --max-width: 78rem;
+  --nav-height: 4.25rem;
+
+  /* Radius: surfaces softly rounded, controls fully round (decided once) */
+  --radius-s: 0.625rem;
+  --radius-m: 1.25rem;
+  --radius-l: 1.75rem;
+  --radius-full: 999px;
+
+  /* Easing (custom curves only) and durations */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-venom: cubic-bezier(0.62, 0.02, 0.26, 1);   /* viscous: slow, fast, slow settle */
+  --dur-press: 140ms;
+  --dur-fast: 180ms;
+  --dur-base: 260ms;
+  --dur-modal: 340ms;
+  --dur-venom: 1300ms;
+
+  /* Glass blur radius (shared by both themes) */
+  --glass-blur: 20px;
+}
+
+/* ---------- Light: near-white ground, near-black ink, one warm ember ---------- */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-2: #ecece8;
+  --ink: #121211;
+  --ink-2: #55534e;
+  --accent: #f2541f;
+  --on-accent: #170a04;
+  --danger: #b42318;
+  --ok: #17784a;
+  --glass-bg: rgb(255 255 255 / 0.68);
+  --glass-edge: rgb(18 18 17 / 0.09);
+  --glass-shine: rgb(255 255 255 / 0.9);
+  --shadow-float: 0 24px 60px -24px rgb(18 18 17 / 0.28), 0 8px 18px -10px rgb(18 18 17 / 0.14);
+  --scrim: rgb(18 18 17 / 0.36);
+  --ring: #121211;
+  --selection: #ffd2c2;
+  --fx-spec: rgb(255 255 255 / 0.55);    /* specular highlight on tilted glass */
+  --fx-glow: 0.16;                      /* accent glow strength in the hero field */
+  --fx-lines: 0.11;                     /* contour line strength in the hero field */
+}
+
+/* ---------- Dark: near-black ground, warm off-white ink, same ember ---------- */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0c0c0d;
+  --surface: #151517;
+  --surface-2: #1f1f22;
+  --ink: #f3f2ee;
+  --ink-2: #a6a49e;
+  --accent: #ff7246;
+  --on-accent: #170a04;
+  --danger: #ff7a6b;
+  --ok: #4cc98a;
+  --glass-bg: rgb(24 24 27 / 0.62);
+  --glass-edge: rgb(255 255 255 / 0.09);
+  --glass-shine: rgb(255 255 255 / 0.06);
+  --shadow-float: 0 28px 70px -24px rgb(0 0 0 / 0.7), 0 8px 20px -10px rgb(0 0 0 / 0.5);
+  --scrim: rgb(0 0 0 / 0.55);
+  --ring: #f3f2ee;
+  --selection: #6b2a14;
+  --fx-spec: rgb(255 255 255 / 0.12);
+  --fx-glow: 0.22;
+  --fx-lines: 0.13;
+}

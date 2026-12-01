@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Orbix</title>
+  <meta name="robots" content="noindex">
+
+  <!-- Theme before first paint: ?theme= wins, then saved choice, then OS, then light -->
+  <script>
+    (function () {
+      var theme = null;
+      try {
+        var q = new URLSearchParams(location.search).get("theme");
+        if (q === "light" || q === "dark") theme = q;
+        if (!theme) {
+          var saved = localStorage.getItem("orbix-theme");
+          if (saved === "light" || saved === "dark") theme = saved;
+        }
+      } catch (e) { /* storage blocked: fall through */ }
+      if (!theme && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) theme = "dark";
+      document.documentElement.setAttribute("data-theme", theme || "light");
+    })();
+  </script>
+
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0c0d" media="(prefers-color-scheme: dark)">
+  <link rel="preload" href="/fonts/fraunces-var.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/instrument-sans-var.woff2" as="font" type="font/woff2" crossorigin>
+
+  <link rel="stylesheet" href="/css/tokens.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/glass.css">
+  <link rel="stylesheet" href="/app/css/app.css">
+  <link rel="stylesheet" href="/app/css/views-money.css">
+  <link rel="stylesheet" href="/app/css/views-setup.css">
+
+  <script src="/js/theme.js" defer></script>
+  <script src="/app/js/shell.js" defer></script>
+  <script src="/app/js/wheel.js" defer></script>
+  <script src="/app/js/views-money.js" defer></script>
+  <script src="/app/js/views-setup.js" defer></script>
+</head>
+<body class="app">
+  <a class="skip-link" href="#view">Skip to content</a>
+
+  <header class="topbar">
+    <a class="wordmark topbar__mark" href="/" aria-label="Orbix home page">
+      <svg class="wordmark__mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+        <circle class="wordmark__dot" cx="17" cy="7" r="3.25"/>
+      </svg>
+      <span>Orbix</span>
+    </a>
+
+    <!-- Company switcher: chip + popover (filled by shell.js) -->
+    <div class="company">
+      <button type="button" class="company__chip glass" id="company-chip"
+              popovertarget="company-pop" aria-haspopup="dialog" aria-expanded="false" disabled>
+        <span class="company__dot" aria-hidden="true"></span>
+        <span class="company__text">
+          <span class="company__name" id="company-name">Loading…</span>
+          <span class="company__role" id="company-role"></span>
+        </span>
+        <svg class="company__caret" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="company__pop glass" id="company-pop" popover role="dialog" aria-labelledby="company-heading">
+        <p class="company__heading" id="company-heading">Your companies</p>
+        <ul class="company__list" id="company-list"></ul>
+        <button type="button" class="company__new" id="company-new" aria-expanded="false" aria-controls="company-form">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          New company
+        </button>
+        <form class="company__form" id="company-form" hidden novalidate>
+          <div class="field">
+            <label for="nc-name">Company name</label>
+            <input id="nc-name" name="name" required maxlength="100" autocomplete="organization" aria-describedby="nc-error">
+          </div>
+          <div class="field">
+            <label for="nc-reg">Registration number <span class="field__opt">(optional)</span></label>
+            <input id="nc-reg" name="reg_number" maxlength="20" aria-describedby="nc-error">
+          </div>
+          <p class="company__error" id="nc-error" role="alert"></p>
+          <div class="company__actions">
+            <button type="button" class="btn btn--quiet btn--sm" id="nc-cancel">Cancel</button>
+            <button type="submit" class="btn btn--primary btn--sm" id="nc-submit">Create and switch</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="topbar__end">
+      <button type="button" class="theme-toggle glass" data-theme-toggle aria-label="Switch to dark theme">
+        <svg class="theme-toggle__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <mask id="theme-toggle-moon">
+            <rect x="0" y="0" width="24" height="24" fill="#fff"/>
+            <circle class="theme-toggle__bite" cx="24" cy="4" r="7" fill="#000"/>
+          </mask>
+          <circle class="theme-toggle__core" cx="12" cy="12" r="5" mask="url(#theme-toggle-moon)" fill="currentColor"/>
+          <g class="theme-toggle__rays" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="12" y1="1.5" x2="12" y2="3.5"/>
+            <line x1="12" y1="20.5" x2="12" y2="22.5"/>
+            <line x1="1.5" y1="12" x2="3.5" y2="12"/>
+            <line x1="20.5" y1="12" x2="22.5" y2="12"/>
+            <line x1="4.6" y1="4.6" x2="6" y2="6"/>
+            <line x1="18" y1="18" x2="19.4" y2="19.4"/>
+            <line x1="4.6" y1="19.4" x2="6" y2="18"/>
+            <line x1="18" y1="6" x2="19.4" y2="4.6"/>
+          </g>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- The wheel: built by wheel.js, driven by shell.js -->
+  <nav class="wheel" id="wheel" aria-label="Views"></nav>
+
+  <main class="stage" id="view" tabindex="-1" aria-labelledby="view-title">
+    <header class="stage__head">
+      <h1 class="stage__title" id="view-title">Orbix</h1>
+      <p class="stage__company" id="view-company"></p>
+    </header>
+    <div class="stage__body" id="view-body" aria-busy="true">
+      <div class="state state--loading">
+        <span class="state__orb" aria-hidden="true"></span>
+        <p>Loading your companies…</p>
+      </div>
+    </div>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <noscript><p class="noscript">Orbix needs JavaScript to run. Turn it on and reload the page.</p></noscript>
+</body>
+</html>
