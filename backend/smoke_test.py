@@ -10,10 +10,20 @@ company (owned by the demo user) with some rows in it, then checks:
 - calls without a session get 401
 - the demo user gets 404 on every company it does not belong to
   (including the personal company); these probes are read-only
+- PDF import: supplier reg. number/IBAN, extract without a template, teach a
+  template from word ids, extract a moved layout, fraud-guard mismatch,
+  confirm, duplicate -> 409, viewer -> 403, outsider -> 404
+  (needs the sample PDFs: python tests/make_sample_invoice.py)
+- Round 3: location edit + keywords, location suggestion on extract, sharp
+  page render (PNG + X-Scale), bulk add (happy path and all-or-nothing
+  failure), invoice dossier, location-filtered reports and spend by location
 """
+import atexit
+import secrets
 import sys
 import time
 from datetime import date
+from pathlib import Path
 
 import requests
 
@@ -84,7 +94,13 @@ for method, path in [("GET", "/auth/me"), ("GET", "/companies"), ("POST", "/comp
                      ("GET", "/companies/1/locations"), ("POST", "/companies/1/locations"),
                      ("GET", "/companies/1/suppliers"), ("POST", "/companies/1/suppliers"),
                      ("GET", "/companies/1/categories"), ("POST", "/companies/1/categories"),
-                     ("POST", "/companies/1/invoices"), ("POST", "/invoices/1/pay")]:
+                     ("POST", "/companies/1/invoices"), ("POST", "/invoices/1/pay"),
+                     ("PATCH", "/companies/1/suppliers/1"), ("GET", "/companies/1/imports"),
+                     ("POST", "/companies/1/imports/extract"), ("POST", "/companies/1/imports/1/confirm"),
+                     ("POST", "/companies/1/imports/1/reject"), ("POST", "/companies/1/suppliers/1/templates"),
+                     ("PATCH", "/companies/1/locations/1"), ("POST", "/companies/1/imports/render"),
+                     ("POST", "/companies/1/invoices/bulk"), ("GET", "/companies/1/invoices/1"),
+                     ("GET", "/companies/1/spend/by-location"), ("GET", "/companies/1/summary?location_id=1")]:
     check(method, path, body={} if method == "POST" else None, expect=401, client=anon)
 for path in REPORTS:
     check("GET", f"/companies/1/{path}", expect=401, client=anon)
@@ -131,6 +147,56 @@ else:
 for path in REPORTS:
     check("GET", f"/companies/{cid}/{path}")
 
+# ---------- Temporary viewer and outsider (no membership API exists) ----------
+# Created directly in the database with random passwords that are never printed,
+# and always deleted at exit (atexit runs even if a check fails or the script stops early).
+temp_users = []
+viewer = outsider = None
+
+
+def _cleanup_temp_users():
+    if not temp_users:
+        return
+    try:
+        from app.db import get_conn
+        with get_conn() as conn:
+            cur = conn.cursor()
+            for uid in temp_users:
+                cur.execute("DELETE FROM user_companies WHERE user_id = ?", (uid,))
+                cur.execute("DELETE FROM users WHERE user_id = ?", (uid,))
+    except Exception as e:
+        print(f"WARN  could not delete temporary smoke users {temp_users}: {e}")
+
+
+atexit.register(_cleanup_temp_users)
+
+
+def temp_user(tag, role):
+    from app.auth import hash_password
+    from app.db import get_conn
+    email = f"smoke-{tag}-{RUN}@example.invalid"
+    password = secrets.token_urlsafe(18)            # never printed
+    with get_conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SET NOCOUNT ON; INSERT INTO users (email, password_hash, full_name, is_demo) "
+                    "OUTPUT INSERTED.user_id VALUES (?, ?, ?, 0)",
+                    (email, hash_password(password), f"Smoke {tag}"))
+        uid = cur.fetchone()[0]
+        if role:
+            cur.execute("INSERT INTO user_companies (user_id, company_id, role) VALUES (?, ?, ?)",
+                        (uid, cid, role))
+    temp_users.append(uid)
+    s = requests.Session()
+    s.post(f"{BASE}/auth/login", json={"email": email, "password": password}, timeout=15)
+    return s
+
+
+try:
+    viewer = temp_user("viewer", "viewer")
+    outsider = temp_user("outsider", None)
+except Exception as e:
+    record(False, "create temporary viewer/outsider users", f"{type(e).__name__}: {e}")
+
 # ---------- Isolation: 404 on every company the demo user is not in ----------
 # Read-only probes. The personal company (VaishnaviInvest OÜ) is one of these ids;
 # a non-member must not be able to tell it apart from a company that does not exist.
@@ -146,6 +212,300 @@ for fid in foreign:
     break
 else:
     record(True, f"GET non-member company ids ({len(foreign)} ids incl. the personal company) -> all 404")
+
+# ---------- PDF import ----------
+SAMPLES = Path(__file__).resolve().parent / "sample_data"
+PDF_A = SAMPLES / "sample_invoice_northwind.pdf"
+PDF_B = SAMPLES / "sample_invoice_northwind_moved.pdf"
+PDF_SCAN = SAMPLES / "sample_invoice_scanned.pdf"
+SAMPLE_IBAN = "EE219900001234567890"            # fictional, valid checksum (see tests/make_sample_invoice.py)
+OTHER_IBAN = "EE269900009876543210"             # fictional, valid checksum, deliberately different
+
+
+def norm_token(t):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return t.casefold().strip(".:;,#()[]*")
+
+
+def words_after(pages, label, count):
+    """Pure helper: ids of the `count` words right after `label` on the same line."""
+    words = [w for p in pages for w in p["words"]]
+    want = [norm_token(x) for x in label.split()]
+    for k in range(len(words)):
+        if [norm_token(w["text"]) for w in words[k:k + len(want)]] == want:
+            y = words[k]["y0"]
+            return [w["i"] for w in words[k + len(want):] if abs(w["y0"] - y) < 3][:count]
+    return []
+
+
+def upload(path, supplier_id, expect, client=None, label=None):
+    client = client or session
+    label = label or f"POST /api/companies/{cid}/imports/extract ({path.name}) expects {expect}"
+    try:
+        with open(path, "rb") as fh:
+            r = client.post(f"{BASE}/companies/{cid}/imports/extract", timeout=60,
+                            data={"supplier_id": str(supplier_id)},
+                            files={"file": (path.name, fh, "application/pdf")})
+    except Exception as e:
+        record(False, label, str(e))
+        return None
+    record(r.status_code == expect, label, f"{r.status_code} {r.text[:200]}")
+    return r.json() if r.status_code == expect and r.content else None
+
+
+if not (PDF_A.exists() and PDF_B.exists() and PDF_SCAN.exists()):
+    record(False, "PDF import checks", "sample PDFs missing: run `python tests/make_sample_invoice.py` first")
+else:
+    imp_sup = pick_id(check("POST", f"/companies/{cid}/suppliers",
+                            {"name": f"Northwind Bakery OÜ (sample {RUN})", "payment_terms_days": 14}),
+                      "supplier_id")
+    # Supplier details: validation and partial update
+    check("PATCH", f"/companies/{cid}/suppliers/{imp_sup}", {"iban": "EE22 9900 0012 3456 7890"}, expect=422)
+    check("PATCH", f"/companies/{cid}/suppliers/{imp_sup}", {"reg_number": "12-34"}, expect=422)
+    patched = check("PATCH", f"/companies/{cid}/suppliers/{imp_sup}", {"reg_number": " 1234 5678 "}) or {}
+    record(patched.get("reg_number") == "12345678" and patched.get("iban") is None,
+           "PATCH stores reg_number (spaces stripped), leaves IBAN untouched", str(patched))
+    rows = check("GET", f"/companies/{cid}/suppliers") or []
+    row = next((r for r in rows if r.get("supplier_id") == imp_sup), {})
+    record(row.get("has_template") is False, "new supplier has_template is false", str(row))
+
+    # Error paths of the upload itself
+    upload(PDF_SCAN, imp_sup, 422)
+    try:
+        r = session.post(f"{BASE}/companies/{cid}/imports/extract", timeout=30, data={"supplier_id": str(imp_sup)},
+                         files={"file": ("note.txt", b"plain text, not a pdf", "text/plain")})
+        record(r.status_code == 415, "extract a text file expects 415", f"{r.status_code} {r.text[:120]}")
+    except Exception as e:
+        record(False, "extract a text file expects 415", str(e))
+
+    # 1) First extraction: no template yet, every field missing
+    first = upload(PDF_A, imp_sup, 201) or {}
+    record(first.get("template") is None and all(f["status"] == "missing" for f in first.get("fields", {}).values()),
+           "first extract: template null, all fields missing", str(first.get("fields"))[:200])
+    pg = (first.get("pages") or [{}])[0]
+    record(pg.get("image", "missing") is None and pg.get("width", 0) > 0 and pg.get("height", 0) > 0
+           and bool(pg.get("words")), "extract returns pages with size and words, image null (use /render)", str(pg)[:200])
+
+    # 2) Teach the template by word ids
+    pages = first.get("pages", [])
+    selection = {
+        "invoice_no": {"word_ids": words_after(pages, "Arve nr:", 1)},
+        "issue_date": {"word_ids": words_after(pages, "Kuupäev:", 1)},
+        "due_date": {"word_ids": words_after(pages, "Maksetähtaeg:", 1)},
+        "amount": {"word_ids": words_after(pages, "Summa kokku:", 2)},
+        "reg_number": {"word_ids": words_after(pages, "Reg. nr", 1)},
+        "iban": {"word_ids": words_after(pages, "IBAN", 5)},
+    }
+    tpl = check("POST", f"/companies/{cid}/suppliers/{imp_sup}/templates",
+                {"import_id": first.get("import_id"), "fields": selection, "name": "Northwind sample"}) or {}
+    record(bool(tpl.get("template_id")), "template created from word ids", str(tpl)[:200])
+    check("POST", f"/companies/{cid}/suppliers/{imp_sup}/templates",
+          {"import_id": first.get("import_id"), "fields": {"amount": {"word_ids": selection["invoice_no"]["word_ids"]}}},
+          expect=422)   # an invoice number is not an amount
+    rows = check("GET", f"/companies/{cid}/suppliers") or []
+    record(next((r for r in rows if r.get("supplier_id") == imp_sup), {}).get("has_template") is True,
+           "supplier has_template is true after teaching", "")
+
+    # 3) Extract the MOVED layout with the template: every field ok
+    moved = upload(PDF_B, imp_sup, 201) or {}
+    expected = {"invoice_no": "NWB-2026-0107", "issue_date": "2026-04-16", "due_date": "2026-04-30",
+                "amount": "96.00", "reg_number": "12345678", "iban": SAMPLE_IBAN}
+    for name, value in expected.items():
+        f = moved.get("fields", {}).get(name, {})
+        record(f.get("status") == "ok" and f.get("value") == value, f"moved layout: {name} = {value}", str(f))
+    checks = moved.get("checks", {})
+    record(checks.get("reg_number_matches_supplier") is True and checks.get("iban_matches_supplier") is None
+           and checks.get("duplicate_invoice") is False,
+           "checks: reg number matches, IBAN not saved yet, not a duplicate", str(checks))
+
+    # 4) Fraud guard: a different saved IBAN is reported as a mismatch
+    check("PATCH", f"/companies/{cid}/suppliers/{imp_sup}", {"iban": OTHER_IBAN})
+    guarded = upload(PDF_A, imp_sup, 201) or {}
+    record(guarded.get("checks", {}).get("iban_matches_supplier") is False,
+           "IBAN on the invoice differs from the saved one -> iban_matches_supplier false",
+           str(guarded.get("checks")))
+
+    # 5) Confirm the moved-layout import
+    confirm_body = {"invoice_no": expected["invoice_no"], "issue_date": expected["issue_date"],
+                    "due_date": expected["due_date"], "amount": expected["amount"],
+                    "location_id": loc_id, "category_id": cat_id}
+    inv = check("POST", f"/companies/{cid}/imports/{moved.get('import_id')}/confirm", confirm_body) or {}
+    record(inv.get("source") == "import" and inv.get("invoice_no") == expected["invoice_no"],
+           "confirmed invoice has source 'import'", str(inv)[:200])
+    check("POST", f"/companies/{cid}/imports/{moved.get('import_id')}/confirm", confirm_body, expect=409)
+    check("POST", f"/companies/{cid}/imports/{moved.get('import_id')}/reject", expect=409)
+
+    # 6) Same invoice again: flagged as duplicate, confirm -> 409, then reject it
+    again = upload(PDF_B, imp_sup, 201) or {}
+    record(again.get("checks", {}).get("duplicate_invoice") is True, "re-import flagged as duplicate_invoice", "")
+    check("POST", f"/companies/{cid}/imports/{again.get('import_id')}/confirm", confirm_body, expect=409)
+    check("POST", f"/companies/{cid}/imports/{again.get('import_id')}/reject")
+    history = check("GET", f"/companies/{cid}/imports") or []
+    statuses = {h["import_id"]: h["status"] for h in history}
+    record(statuses.get(moved.get("import_id")) == "confirmed" and statuses.get(again.get("import_id")) == "rejected",
+           "import history shows confirmed and rejected", str(list(statuses.items())[:5]))
+
+    # 7) A viewer cannot confirm; a user outside the company gets 404
+    if viewer and outsider:
+        target = guarded.get("import_id")                   # still 'extracted'
+        check("POST", f"/companies/{cid}/imports/{target}/confirm", confirm_body, expect=403, client=viewer)
+        check("GET", f"/companies/{cid}/imports", client=viewer)                       # viewers may read
+        upload(PDF_A, imp_sup, 403, client=viewer, label="viewer extract expects 403")
+        check("POST", f"/companies/{cid}/imports/{target}/confirm", confirm_body, expect=404, client=outsider)
+        check("GET", f"/companies/{cid}/imports", expect=404, client=outsider)
+        upload(PDF_A, imp_sup, 404, client=outsider, label="outsider extract expects 404")
+    check("POST", f"/companies/{cid}/imports/{guarded.get('import_id')}/reject")
+
+# ---------- Round 3 ----------
+def close(a, b):
+    try:
+        return abs(float(a) - float(b)) < 0.005
+    except (TypeError, ValueError):
+        return False
+
+
+# C1: edit a location and its keywords
+loc_rows = check("GET", f"/companies/{cid}/locations") or []
+row = next((r for r in loc_rows if r.get("location_id") == loc_id), {})
+record(set(row) == {"location_id", "name", "address", "phone", "is_active", "keywords"} and row.get("keywords") == [],
+       "GET locations rows have the contract shape (keywords list)", str(row))
+upd = check("PATCH", f"/companies/{cid}/locations/{loc_id}",
+            {"address": "Pagari tee 1", "keywords": ["  Näidislinn ", "näidislinn", "Bakery Lane"]}) or {}
+record(upd.get("keywords") == ["Näidislinn", "Bakery Lane"] and upd.get("address") == "Pagari tee 1"
+       and upd.get("name") == PAYLOADS["location"]["name"],
+       "PATCH location: keywords trimmed + de-duplicated, other fields kept", str(upd))
+loc2_row = check("POST", f"/companies/{cid}/locations", {"name": "Second Shop", "keywords": ["Elsewhere"]}) or {}
+loc2 = loc2_row.get("location_id")
+record(loc2_row.get("keywords") == ["Elsewhere"] and loc2_row.get("is_active") is True,
+       "POST location with keywords", str(loc2_row))
+check("PATCH", f"/companies/{cid}/locations/{loc2}", {"name": PAYLOADS["location"]["name"]}, expect=409)
+check("PATCH", f"/companies/{cid}/locations/{loc2}", {"keywords": ["x"]}, expect=422)
+check("PATCH", f"/companies/{cid}/locations/{loc2}", {"keywords": None}, expect=422)
+# A location of another company the demo user DOES belong to: still 404 here
+other_cids = [c for c in member_ids if c != cid]
+foreign_loc = None
+for oc in other_cids:
+    rows_ = session.get(f"{BASE}/companies/{oc}/locations", timeout=15)
+    if rows_.ok and rows_.json():
+        foreign_loc = rows_.json()[0]["location_id"]
+        break
+if foreign_loc:
+    check("PATCH", f"/companies/{cid}/locations/{foreign_loc}", {"name": "nope"}, expect=404)
+    check("GET", f"/companies/{cid}/summary?location_id={foreign_loc}", expect=404)
+
+# C2 + C3: location suggestion on extract, and the sharp render
+if PDF_A.exists():
+    one = upload(PDF_A, sup_id, 201, label="extract for location suggestion (one keyword match)") or {}
+    sug = one.get("location_suggestion") or {}
+    record(sug.get("location_id") == loc_id and [c["location_id"] for c in sug.get("candidates", [])] == [loc_id]
+           and sug["candidates"][0].get("keywords_matched") == ["Näidislinn"],
+           "one matching location -> location_id set", str(sug))
+    record(all(p.get("image") is None for p in one.get("pages", [])), "extract pages[].image is null", "")
+    check("PATCH", f"/companies/{cid}/locations/{loc2}", {"keywords": ["Pagari tee"]})
+    two = upload(PDF_A, sup_id, 201, label="extract for location suggestion (two matches)") or {}
+    sug2 = two.get("location_suggestion") or {}
+    record(sug2.get("location_id") is None and sorted(c["location_id"] for c in sug2.get("candidates", [])) == sorted([loc_id, loc2]),
+           "two matching locations -> location_id null, both candidates", str(sug2))
+    check("PATCH", f"/companies/{cid}/locations/{loc2}", {"is_active": False})
+    three = upload(PDF_A, sup_id, 201, label="extract after deactivating the second location") or {}
+    record((three.get("location_suggestion") or {}).get("location_id") == loc_id,
+           "inactive locations are ignored by the suggestion", str(three.get("location_suggestion")))
+    check("PATCH", f"/companies/{cid}/locations/{loc2}", {"is_active": True})
+    for imp in (one, two, three):
+        if imp.get("import_id"):
+            check("POST", f"/companies/{cid}/imports/{imp['import_id']}/reject")
+    with open(PDF_A, "rb") as fh:
+        pdf_bytes = fh.read()
+    try:
+        r = session.post(f"{BASE}/companies/{cid}/imports/render", timeout=60,
+                         data={"page": "1", "dpi": "150"}, files={"file": ("a.pdf", pdf_bytes, "application/pdf")})
+        record(r.status_code == 200 and r.headers.get("content-type") == "image/png" and r.content[:4] == b"\x89PNG"
+               and close(r.headers.get("X-Scale"), 150 / 72), "render returns PNG bytes with X-Scale",
+               f"{r.status_code} {r.headers.get('content-type')} {r.headers.get('X-Scale')}")
+        r = session.post(f"{BASE}/companies/{cid}/imports/render", timeout=60,
+                         data={"page": "9"}, files={"file": ("a.pdf", pdf_bytes, "application/pdf")})
+        record(r.status_code == 422, "render a page that does not exist expects 422", f"{r.status_code}")
+        if outsider:
+            r = outsider.post(f"{BASE}/companies/{cid}/imports/render", timeout=60,
+                              data={"page": "1"}, files={"file": ("a.pdf", pdf_bytes, "application/pdf")})
+            record(r.status_code == 404, "outsider render expects 404", f"{r.status_code}")
+    except Exception as e:
+        record(False, "render checks", str(e))
+else:
+    record(False, "location suggestion + render checks", "sample PDFs missing: run `python tests/make_sample_invoice.py`")
+
+# C4: bulk add, happy path and an all-or-nothing failure
+bulk_rows = [
+    {"supplier_id": sup_id, "location_id": loc_id, "category_id": cat_id,
+     "invoice_no": f"BULK-{RUN}-1", "issue_date": TODAY.isoformat(), "amount": "40.10"},
+    {"supplier_id": sup_id, "location_id": loc2, "category_id": cat_id,
+     "invoice_no": f"BULK-{RUN}-2", "issue_date": TODAY.isoformat(), "amount": "75.25"},
+]
+created = (check("POST", f"/companies/{cid}/invoices/bulk", {"invoices": bulk_rows}) or {}).get("created", [])
+record(len(created) == 2 and all(c.get("due_date") for c in created) and created[1].get("location_id") == loc2,
+       "bulk creates every row, due dates filled by the trigger", str(created)[:200])
+try:
+    r = session.post(f"{BASE}/companies/{cid}/invoices/bulk", timeout=30, json={"invoices": [
+        {**bulk_rows[0], "invoice_no": f"BULK-{RUN}-NEVER"},      # valid on its own
+        bulk_rows[0],                                             # duplicates an existing invoice
+    ]})
+    body = r.json()
+    record(r.status_code == 422 and isinstance(body.get("detail"), str)
+           and [(e["row"], e["field"]) for e in body.get("errors", [])] == [(1, "invoice_no")],
+           "bulk with a duplicate -> 422 with a row error", f"{r.status_code} {str(body)[:200]}")
+except Exception as e:
+    record(False, "bulk failure", str(e))
+numbers = {x["invoice_no"] for x in (check("GET", f"/companies/{cid}/invoices") or [])}
+record(f"BULK-{RUN}-NEVER" not in numbers, "failed bulk inserted nothing (all-or-nothing)", "")
+
+# C5: dossier
+if created:
+    d = check("GET", f"/companies/{cid}/invoices/{created[0]['invoice_id']}") or {}
+    record(set(d) == {"invoice", "supplier", "location", "category", "payments", "import"}
+           and d["invoice"].get("source") == "manual" and d.get("import") is None
+           and d["location"] == {"location_id": loc_id, "name": PAYLOADS["location"]["name"]}
+           and d["invoice"].get("state") in ("paid", "overdue", "due_soon", "upcoming"),
+           "dossier shape for a manual invoice", str(d)[:300])
+imported = globals().get("inv") if isinstance(globals().get("inv"), dict) else {}
+if imported.get("invoice_id"):
+    d = check("GET", f"/companies/{cid}/invoices/{imported['invoice_id']}") or {}
+    imp = d.get("import") or {}
+    record(d.get("invoice", {}).get("source") == "import" and imp.get("status") == "confirmed"
+           and imp.get("confirmed", {}).get("invoice_no") == imported.get("invoice_no"),
+           "dossier of an imported invoice includes the confirmed fields", str(imp)[:300])
+check("GET", f"/companies/{cid}/invoices/99999999", expect=404)
+inv_rows = check("GET", f"/companies/{cid}/invoices") or []
+record(bool(inv_rows) and {"location_id", "supplier_id", "category_id"} <= set(inv_rows[0]),
+       "invoice list rows include location_id, supplier_id, category_id", "")
+
+# C6: location-aware reports
+summ = check("GET", f"/companies/{cid}/summary?location_id={loc2}") or {}
+record(close(summ.get("total_unpaid_amount"), 75.25) and summ.get("unpaid_count") == 1,
+       "summary filtered to the second location", str(summ))
+for ep in ("invoices/due-soon", "invoices/overdue", "spend/by-supplier", "spend/by-category", "spend/monthly", "payments"):
+    check("GET", f"/companies/{cid}/{ep}?location_id={loc2}")
+byloc = check("GET", f"/companies/{cid}/spend/by-location") or []
+l2 = next((x for x in byloc if x.get("location_id") == loc2), {})
+record(l2.get("invoice_count") == 1 and close(l2.get("total_spend"), 75.25) and close(l2.get("unpaid_amount"), 75.25),
+       "spend by location totals the second location", str(l2))
+bysup = check("GET", f"/companies/{cid}/spend/by-supplier") or []
+record(close(sum(float(x["total_spend"]) for x in byloc), sum(float(x["total_spend"]) for x in bysup)),
+       "spend by location adds up to spend by supplier", "")
+
+# Viewer and outsider on everything new
+if viewer and outsider:
+    check("GET", f"/companies/{cid}/locations", client=viewer)
+    check("PATCH", f"/companies/{cid}/locations/{loc_id}", {"address": "x"}, expect=403, client=viewer)
+    check("POST", f"/companies/{cid}/invoices/bulk", {"invoices": bulk_rows}, expect=403, client=viewer)
+    for m, path, body in [("GET", f"/companies/{cid}/locations", None),
+                          ("PATCH", f"/companies/{cid}/locations/{loc_id}", {"address": "x"}),
+                          ("POST", f"/companies/{cid}/invoices/bulk", {"invoices": bulk_rows}),
+                          ("GET", f"/companies/{cid}/invoices/{(created or [{}])[0].get('invoice_id', 1)}", None),
+                          ("GET", f"/companies/{cid}/spend/by-location", None),
+                          ("GET", f"/companies/{cid}/summary?location_id={loc_id}", None)]:
+        check(m, path, body, expect=404, client=outsider)
 
 # ---------- Log out: the session stops working ----------
 check("POST", "/auth/logout")

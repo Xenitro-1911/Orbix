@@ -1,4 +1,10 @@
 /* Scoped app workspaces. All colour follows the shared light/dark palette. */
+.oxv-supplier-details { color: var(--ink-2); font-size: .875rem; line-height: 1.6; overflow-wrap: anywhere; margin-block: .75rem; }
+.oxv-template-tag { display: inline-block !important; width: fit-content; color: var(--ink) !important; background: var(--surface-2); border: 1px solid var(--glass-edge); border-radius: 999px; padding: .25rem .6rem; font-size: .75rem; margin-top: .5rem; }
+.oxv-supplier-edit { margin-top: .75rem; min-width: 0; }
+.oxv-supplier-edit fieldset { display: grid; gap: .75rem; border: 1px solid var(--glass-edge); border-radius: 1rem; padding: 1rem; min-width: 0; }
+.oxv-supplier-edit legend { padding-inline: .25rem; font-weight: 650; }
+.oxv-supplier-edit .oxv-actions { margin-top: 0; }
 @property --oxv-sweep {
   syntax: '<angle>';
   inherits: false;
@@ -299,11 +305,229 @@
   }
 }
 @keyframes oxv-report-in { from { opacity: 0.92; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@supports (view-transition-name: oxv-confirmation) {
-  .oxv-confirm { view-transition-name: oxv-confirmation; }
-}
 html[data-vt] .oxv * { animation-play-state: paused !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .oxv *, .oxv *::before, .oxv *::after { animation: none !important; transition: none !important; }
   .oxv-button:active, .oxv-chip:active span { transform: none; }
+}
+
+/* ==========================================================================
+   Round 3: Add several, location editing + keywords, Insights by location
+   ========================================================================== */
+
+/* Mode switch */
+.oxv-mode { display: inline-flex; gap: 0.25rem; padding: 0.3rem; margin-bottom: 1.75rem; border-radius: 999px; background: var(--surface-2); max-width: 100%; }
+.oxv-mode button { min-height: 2.75rem; padding: 0.5rem 1.1rem; border: 0; border-radius: 999px; background: transparent; color: var(--ink); font-weight: 650; font-size: 0.9375rem; cursor: pointer; transition: background-color 180ms ease, transform 140ms var(--ease-out); }
+.oxv-mode button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.oxv-mode button:active { transform: scale(0.97); }
+@media (max-width: 420px) { .oxv-mode { display: flex; } .oxv-mode button { flex: 1; padding-inline: 0.5rem; } }
+
+/* Bulk form */
+.oxv-bulk { display: grid; gap: 2rem; min-width: 0; }
+.oxv-bulk-defaults { display: grid; gap: 1rem; margin-top: 1rem; }
+@container oxv (min-width: 46rem) { .oxv-bulk-defaults { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.oxv-paste-report { padding: 0.75rem 1rem; margin-block: 0.75rem; border-radius: var(--radius-s, 0.625rem); background: var(--surface-2); font-size: 0.875rem; line-height: 1.5; }
+.oxv-paste-report ul { margin: 0.5rem 0 0; padding-left: 1.25rem; }
+
+.oxv-grid { container: oxvgrid / inline-size; display: grid; gap: 0.5rem; margin-block: 1rem 0.5rem; min-width: 0; }
+.oxv-grid-head, .oxv-grow {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr) 2.75rem;
+  gap: 0.5rem;
+  align-items: center;
+}
+.oxv-grid-head { padding-inline: 0.25rem; color: var(--ink-2); font-size: 0.8125rem; font-weight: 650; }
+.oxv-grid-head small { font-weight: 500; }
+.oxv-grow { position: relative; padding: 0.25rem; border-radius: var(--radius-s, 0.625rem); background: color-mix(in srgb, var(--surface) 70%, transparent); transition: background-color 200ms ease; }
+.oxv-grow.is-blank { background: transparent; }
+.oxv-grow.has-error { background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+.oxv-gnum { color: var(--ink-2); font-size: 0.8125rem; text-align: center; font-variant-numeric: tabular-nums; }
+.oxv-gcell { min-width: 0; }
+.oxv-gcell::before { content: none; }
+.oxv-gcell input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--ink-2);
+  border-radius: var(--radius-s, 0.625rem);
+  background: var(--surface);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.oxv-gcell input[data-cell$=":amount"] { text-align: right; }
+.oxv-gcell input::placeholder { color: var(--ink-2); opacity: 1; }
+.oxv-gcell input[aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
+.oxv-gcell input:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; position: relative; z-index: 1; }
+.oxv-grm {
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.oxv-grm svg { width: 1.125rem; height: 1.125rem; }
+.oxv-grm:hover:not(:disabled), .oxv-grm:focus-visible { background: var(--surface-2); color: var(--ink); }
+.oxv-gmsg { grid-column: 2 / -1; margin: 0; color: var(--danger); font-size: 0.8125rem; font-weight: 600; line-height: 1.4; }
+.oxv-gmsg:empty { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .oxv-grow { animation: oxv-row-in 240ms var(--ease-out) both; }
+}
+@keyframes oxv-row-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Narrow grid: each row becomes a small card */
+@container oxvgrid (max-width: 38rem) {
+  .oxv-grid-head { display: none; }
+  .oxv-grow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.75rem;
+    grid-template-areas: "num num rm" "no no no" "issue amount amount" "due due due" "msg msg msg";
+    padding: 0.75rem;
+    row-gap: 0.5rem;
+    background: color-mix(in srgb, var(--surface) 70%, transparent);
+  }
+  .oxv-grow.is-blank { background: color-mix(in srgb, var(--surface) 40%, transparent); }
+  .oxv-gnum { grid-area: num; text-align: left; font-weight: 650; }
+  .oxv-grm { grid-area: rm; justify-self: end; }
+  .oxv-gcell:nth-of-type(1) { grid-area: no; }
+  .oxv-gcell:nth-of-type(2) { grid-area: issue; }
+  .oxv-gcell:nth-of-type(3) { grid-area: amount; }
+  .oxv-gcell:nth-of-type(4) { grid-area: due; }
+  .oxv-gmsg { grid-area: msg; }
+  .oxv-gcell::before { content: attr(data-lab); display: block; margin-bottom: 0.2rem; color: var(--ink-2); font-size: 0.75rem; font-weight: 650; }
+}
+
+/* Running total bar */
+.oxv-bulk-bar {
+  position: sticky;
+  bottom: 0.75rem;
+  z-index: 2;
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border-radius: var(--radius-l, 1.75rem);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), 0 -12px 32px -16px color-mix(in srgb, var(--ink) 30%, transparent);
+}
+.oxv-bulk-total { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; font-variant-numeric: tabular-nums; }
+.oxv-bulk-total span { color: var(--ink-2); font-size: 0.875rem; font-weight: 600; }
+.oxv-bulk-total strong { font: 500 clamp(1.5rem, 4vw, 2rem)/1.15 var(--font-display, serif); letter-spacing: -0.02em; }
+@container oxv (min-width: 40rem) { .oxv-bulk-bar { grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .oxv-bulk-bar .oxv-error { grid-column: 1 / -1; } }
+
+/* Bulk success */
+.oxv-done { max-width: 44rem; }
+.oxv-done-total { font: 500 1.5rem/1.3 var(--font-display, serif); font-variant-numeric: tabular-nums; }
+.oxv-done-total span { letter-spacing: -0.02em; }
+.oxv-done-list { display: grid; gap: 0.375rem; max-height: 16rem; overflow-y: auto; margin: 1.25rem 0 0; padding: 0.25rem; list-style: none; overscroll-behavior: contain; }
+.oxv-done-list li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; padding: 0.625rem 0.875rem; border-radius: var(--radius-s, 0.625rem); background: color-mix(in srgb, var(--ok) 8%, var(--surface)); font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
+.oxv-done-list li span { overflow-wrap: anywhere; color: var(--ink-2); }
+.oxv-done-list li .oxv-done-no { color: var(--ink); font-weight: 650; }
+@media (max-width: 30rem) { .oxv-done-list li { grid-template-columns: minmax(0, 1fr) auto; } .oxv-done-list li span:nth-child(2) { grid-column: 1; grid-row: 2; font-size: 0.8125rem; } .oxv-done-list li strong { grid-row: 1 / 3; grid-column: 2; } }
+@media (prefers-reduced-motion: no-preference) {
+  .oxv-done-list li { animation: oxv-done-in 420ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 45ms + 150ms); }
+}
+@keyframes oxv-done-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
+
+/* Locations: rows, inactive state, editor */
+.oxv .oxv-loc.is-off strong, .oxv .oxv-loc.is-off > div > span { color: var(--ink-2); }
+.oxv .oxv-loc.is-off .oxv-list-orbit { border-style: dashed; }
+.oxv .oxv-off-tag { display: inline-block; margin-left: 0.5rem; padding: 0.1rem 0.5rem; border: 1px solid var(--ink-2); border-radius: 999px; color: var(--ink-2); font-size: 0.75rem; font-style: normal; font-weight: 600; vertical-align: 0.1em; }
+.oxv .oxv-kw-view { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-top: 0.25rem; }
+.oxv .oxv-kw-pill { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: 0.8125rem; line-height: 1.35; overflow-wrap: anywhere; }
+.oxv-loc-edit { margin-top: 0.75rem; min-width: 0; }
+.oxv-loc-edit fieldset { display: grid; gap: 0.875rem; border: 1px solid var(--glass-edge); border-radius: 1rem; padding: 1rem; min-width: 0; margin: 0; }
+.oxv-loc-edit legend { padding-inline: 0.25rem; font-weight: 650; }
+.oxv-loc-edit .oxv-actions { margin-top: 0.25rem; }
+@media (prefers-reduced-motion: no-preference) { .oxv-loc-edit { animation: oxv-confirm-in 260ms var(--ease-out) both; } }
+
+/* Switch */
+.oxv-switch { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.75rem; align-items: start; cursor: pointer; padding-block: 0.25rem; }
+.oxv-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.oxv-switch-track { position: relative; width: 2.75rem; height: 1.625rem; margin-top: 0.125rem; border-radius: 999px; background: var(--surface-2); box-shadow: inset 0 0 0 1.5px var(--ink-2); transition: background-color 180ms ease; }
+.oxv-switch-track::after { content: ""; position: absolute; top: 0.25rem; left: 0.25rem; width: 1.125rem; height: 1.125rem; border-radius: 50%; background: var(--ink); transition: transform 200ms var(--ease-out); }
+.oxv-switch input:checked + .oxv-switch-track { background: var(--ink); box-shadow: none; }
+.oxv-switch input:checked + .oxv-switch-track::after { background: var(--bg); transform: translateX(1.125rem); }
+.oxv-switch input:focus-visible + .oxv-switch-track { outline: 2px solid var(--ink); outline-offset: 3px; }
+.oxv-switch-text { display: grid; gap: 0.125rem; }
+.oxv-switch-text b { font-size: 0.9375rem; }
+.oxv-switch-text small { color: var(--ink-2); font-size: 0.8125rem; line-height: 1.45; }
+
+/* Keyword editor */
+.oxv-kw-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 3rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--ink-2);
+  border-radius: var(--radius-s, 0.625rem);
+  background: var(--surface);
+  cursor: text;
+}
+.oxv-kw-box:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.oxv .oxv-kw-box input.oxv-kw-input { flex: 1 1 9rem; min-width: 7rem; width: auto; min-height: 2.25rem; padding: 0.25rem; border: 0; background: transparent; color: var(--ink); outline: none; }
+.oxv-kw-input::placeholder { color: var(--ink-2); opacity: 1; }
+.oxv-kw-box:has([aria-invalid="true"]) { border-color: var(--danger); }
+.oxv-kw-chips { display: contents; }
+.oxv .oxv-kw-chip { display: inline-flex; align-items: center; gap: 0.125rem; max-width: 100%; padding: 0.125rem 0.125rem 0.125rem 0.75rem; border-radius: 999px; background: var(--ink); color: var(--bg); font-size: 0.875rem; line-height: 1.3; }
+.oxv .oxv-kw-chip > span { color: inherit; font-size: inherit; overflow-wrap: anywhere; }
+.oxv-kw-chip button { display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 1.125rem; line-height: 1; cursor: pointer; }
+.oxv-kw-chip button:hover { background: color-mix(in srgb, var(--bg) 20%, transparent); }
+.oxv-kw-chip button:focus-visible { outline: 2px solid var(--bg); outline-offset: -2px; }
+.oxv-kw-chip.is-dupe { animation: oxv-dupe 500ms var(--ease-out); }
+@keyframes oxv-dupe { 0%, 100% { transform: none; } 30% { transform: scale(1.08); } }
+.oxv-kw-count { margin: 0; color: var(--ink-2); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+
+/* Insights: location chips, donut, loc bars */
+.oxv-loc-filter { display: grid; gap: 0.5rem; margin: -0.5rem 0 1.5rem; }
+.oxv-loc-filter[hidden] { display: none; }
+.oxv-loc-label { margin: 0; color: var(--ink-2); font-size: 0.875rem; font-weight: 650; }
+.oxv-loc-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.oxv-loc-chip { min-height: 2.75rem; padding: 0.5rem 1rem; border: 1px solid var(--ink-2); border-radius: 999px; background: var(--surface-2); color: var(--ink); font-weight: 600; font-size: 0.9375rem; cursor: pointer; transition: background-color 160ms ease, transform 140ms var(--ease-out); overflow-wrap: anywhere; }
+.oxv-loc-chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.oxv-loc-chip:active { transform: scale(0.97); }
+
+.oxv-donut-wrap { display: grid; gap: 1.5rem; align-items: center; margin-top: 0.5rem; }
+@container oxv (min-width: 52rem) { .oxv-donut-wrap { grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); gap: 2.5rem; } }
+.oxv-donut { display: block; width: min(100%, 18rem); height: auto; margin-inline: auto; overflow: visible; }
+.oxv-donut-track { fill: none; stroke: var(--surface-2); stroke-width: 14; }
+.oxv-seg { fill: none; stroke-width: 14; cursor: pointer; transition: stroke-width 160ms var(--ease-out), opacity 160ms ease; }
+.oxv-seg:focus-visible { outline: none; stroke-width: 19; }
+.oxv-donut:has(.oxv-seg:hover) .oxv-seg:not(:hover), .oxv-donut:has(.oxv-seg:focus-visible) .oxv-seg:not(:focus-visible) { opacity: 0.45; }
+.oxv-seg:hover { stroke-width: 18; }
+.oxv-donut-total { fill: var(--ink); font: 500 11px var(--font-display, serif); font-variant-numeric: tabular-nums; }
+.oxv-donut-sub { fill: var(--ink-2); font-size: 6px; }
+.oxv-seg-0 { stroke: var(--accent); }
+.oxv-seg-1 { stroke: var(--ink); }
+.oxv-seg-2 { stroke: var(--ink-2); }
+.oxv-seg-3 { stroke: color-mix(in srgb, var(--accent) 55%, var(--ink)); }
+.oxv-seg-4 { stroke: color-mix(in srgb, var(--accent) 45%, var(--surface-2)); }
+.oxv-seg-5 { stroke: color-mix(in srgb, var(--ink-2) 55%, var(--surface)); }
+.oxv-series-3 { fill: color-mix(in srgb, var(--accent) 55%, var(--ink)); background: color-mix(in srgb, var(--accent) 55%, var(--ink)); }
+.oxv-series-4 { fill: color-mix(in srgb, var(--accent) 45%, var(--surface-2)); background: color-mix(in srgb, var(--accent) 45%, var(--surface-2)); }
+.oxv-series-5 { fill: color-mix(in srgb, var(--ink-2) 55%, var(--surface)); background: color-mix(in srgb, var(--ink-2) 55%, var(--surface)); }
+.oxv-key.oxv-series-4, .oxv-key.oxv-series-5 { box-shadow: inset 0 0 0 1px var(--ink-2); }
+.oxv-bar-unpaid { fill: var(--bg); opacity: 0.85; }
+.oxv-bars--loc { gap: 1rem; }
+.oxv-bar-sub { margin: 0.125rem 0 0; color: var(--ink-2); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.oxv-bar-sub b { color: var(--danger); font-weight: 650; }
+.oxv .oxv-bar-label .oxv-off-tag { margin-left: 0.375rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .oxv-seg { animation: oxv-seg-in 700ms var(--ease-out) both; }
+  .oxv-seg-1 { animation-delay: 60ms; } .oxv-seg-2 { animation-delay: 120ms; } .oxv-seg-3 { animation-delay: 180ms; } .oxv-seg-4 { animation-delay: 240ms; } .oxv-seg-5 { animation-delay: 300ms; }
+}
+@keyframes oxv-seg-in { from { opacity: 0; stroke-width: 6; } }
+@media (hover: hover) and (pointer: fine) {
+  .oxv-mode button[aria-pressed="false"]:hover { background: color-mix(in srgb, var(--surface-2) 70%, var(--ink)); }
+  .oxv-loc-chip[aria-pressed="false"]:hover { box-shadow: inset 0 0 0 1px var(--ink); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oxv-seg, .oxv-grow, .oxv-done-list li, .oxv-loc-edit, .oxv-kw-chip { animation: none !important; }
 }

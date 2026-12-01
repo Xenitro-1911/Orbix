@@ -8,7 +8,6 @@
 /* ---------- Tunables ---------- */
 :root {
   --wheel-r: min(clamp(220px, 40vh, 400px), 34vw);   /* dial radius */
-  --wheel-ring: 18px;                                  /* tick band width */
   --stage-left: max(calc(var(--wheel-r) + 3rem), calc(var(--wheel-r) * 0.72 + 12rem));
   --topbar-h: 4rem;
   --stage-max: 72rem;
@@ -184,12 +183,55 @@ html[data-vt] .topbar::before { -webkit-backdrop-filter: none; backdrop-filter: 
 .company__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
 /* ==========================================================================
-   The wheel
+   The wheel: a small solar system. Sun on the edge, one planet per view on
+   the main orbit. Only transforms and opacity move; colour comes from tokens.
    ========================================================================== */
-@property --wheel-glow {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0.8;
+
+/* ---------- Space and planet palette, per theme ----------
+   Planet bodies are tuned so the glyph on top clears 4.5:1 (light: white on
+   an ink-toned planet, dark: warm white on a deep planet); labels sit on the
+   sky in ink / ink-2, which are AA on both skies. Hues are oklch seeds mixed
+   with tokens, so ink and surface keep them part of the same system. */
+:root,
+[data-theme="light"] {
+  /* pale paper sky, a breath of ember near the sun */
+  --sky-a: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  --sky-b: color-mix(in srgb, var(--surface-2) 75%, var(--surface));
+  --star: color-mix(in srgb, var(--ink) 55%, transparent);
+  --star-o: 0.5;
+  --pl-lit: var(--surface);           /* highlight side of a planet */
+  --pl-dark: var(--ink);              /* shadow side */
+  --glyph: var(--surface);
+  --moon: color-mix(in srgb, var(--ink) 78%, transparent);
+  --orbit-o: 15%;
+  --pl-1: color-mix(in oklch, oklch(0.55 0.11 240) 82%, var(--ink));   /* overview: blue-green home world */
+  --pl-2: color-mix(in oklch, oklch(0.56 0.14 38) 82%, var(--ink));    /* invoices: rust */
+  --pl-3: color-mix(in oklch, oklch(0.54 0.09 195) 82%, var(--ink));   /* import: teal */
+  --pl-4: color-mix(in oklch, oklch(0.9 0.035 215) 96%, var(--ink));   /* add: pale ice (dark glyph) */
+  --pl-5: color-mix(in oklch, oklch(0.58 0.10 85) 82%, var(--ink));    /* insights: ringed gold giant */
+  --pl-6: color-mix(in oklch, oklch(0.52 0.13 292) 82%, var(--ink));   /* payments: violet, with a moon */
+  --pl-7: color-mix(in oklch, oklch(0.54 0.05 150) 82%, var(--ink));   /* setup: banded sage */
+  --pl-8: color-mix(in oklch, oklch(0.56 0.09 12) 82%, var(--ink));    /* account: rose clay */
+}
+[data-theme="dark"] {
+  /* deep space, faint blue-violet, ember warmth near the sun */
+  --sky-a: color-mix(in srgb, var(--accent) 10%, oklch(0.2 0.03 265));
+  --sky-b: oklch(0.13 0.03 268);
+  --star: var(--ink);
+  --star-o: 0.9;
+  --pl-lit: var(--ink);
+  --pl-dark: var(--bg);
+  --glyph: var(--ink);
+  --moon: color-mix(in srgb, var(--ink) 85%, transparent);
+  --orbit-o: 17%;
+  --pl-1: color-mix(in oklch, oklch(0.46 0.11 240), var(--surface) 12%);
+  --pl-2: color-mix(in oklch, oklch(0.47 0.14 38), var(--surface) 12%);
+  --pl-3: color-mix(in oklch, oklch(0.45 0.09 195), var(--surface) 12%);
+  --pl-4: color-mix(in oklch, oklch(0.88 0.04 215), var(--surface) 6%);
+  --pl-5: color-mix(in oklch, oklch(0.5 0.10 85), var(--surface) 12%);
+  --pl-6: color-mix(in oklch, oklch(0.44 0.13 292), var(--surface) 12%);
+  --pl-7: color-mix(in oklch, oklch(0.45 0.05 150), var(--surface) 12%);
+  --pl-8: color-mix(in oklch, oklch(0.47 0.09 12), var(--surface) 12%);
 }
 
 .wheel {
@@ -204,6 +246,8 @@ html[data-vt] .topbar::before { -webkit-backdrop-filter: none; backdrop-filter: 
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
+
+/* The sky: a clipped circle centred on the sun */
 .wheel__dial {
   position: absolute;
   left: calc(var(--wheel-r) * -1);
@@ -214,52 +258,138 @@ html[data-vt] .topbar::before { -webkit-backdrop-filter: none; backdrop-filter: 
   overflow: hidden;
   pointer-events: none;
 }
-.wheel__dial.glass { background: color-mix(in srgb, var(--glass-bg) 92%, transparent); }
+.wheel__dial.glass {
+  background: radial-gradient(circle at 50% 50%, /* taste-skill-ignore: the sky behind the planets (brief) */
+    color-mix(in srgb, var(--sky-a) 82%, transparent), color-mix(in srgb, var(--sky-b) 72%, transparent));
+}
 
-/* Long ticks on each item, fine ticks every quarter step; both turn with the dial */
-.wheel__ticks {
-  --tick-from: 90deg;                 /* 0deg of the conic is 12 o'clock; items rest at 3 */
+/* Starfield: two painted canvases (wheel.js), turned a little by the dial */
+.wheel__stars {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  background: repeating-conic-gradient(from var(--tick-from), /* taste-skill-ignore: draws the dial tick marks (brief) */
-    color-mix(in srgb, var(--ink-2) 72%, transparent) 0deg 0.55deg, transparent 0.55deg 22deg);
-  -webkit-mask: radial-gradient(circle, transparent calc(var(--wheel-r) - var(--wheel-ring)), #000 calc(var(--wheel-r) - var(--wheel-ring) + 1px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
-  mask: radial-gradient(circle, transparent calc(var(--wheel-r) - var(--wheel-ring)), #000 calc(var(--wheel-r) - var(--wheel-ring) + 1px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+  width: 100%;
+  height: 100%;
+  color: var(--star);                 /* wheel.js reads this to paint the stars */
+  opacity: var(--star-o);
+  transform-origin: 50% 50%;
   will-change: transform;
 }
-.wheel__ticks::after {
-  content: "";
+@media (prefers-reduced-motion: no-preference) {
+  .wheel__stars--near { animation: wheel-twinkle 9s var(--ease-in-out) infinite alternate; }
+}
+@keyframes wheel-twinkle { from { opacity: calc(var(--star-o) * 0.55); } to { opacity: var(--star-o); } }
+
+/* Orbit rings (the old ticks): faint concentric circles around the sun */
+.wheel__orbit,
+.wheel__sat {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--wheel-r) * 2 * var(--k));
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--ink-2) var(--orbit-o), transparent);
+}
+.wheel__orbit--main { border-color: color-mix(in srgb, var(--ink-2) 30%, transparent); }
+
+/* A dotted outer ring that turns with the dial: the only part of the old tick band left */
+.wheel__ticks {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: repeating-conic-gradient(from var(--tick-from), /* taste-skill-ignore: draws the dial tick marks (brief) */
-    color-mix(in srgb, var(--ink-2) 40%, transparent) 0deg 0.3deg, transparent 0.3deg 5.5deg);
-  -webkit-mask: radial-gradient(circle, transparent calc(var(--wheel-r) - 11px), #000 calc(var(--wheel-r) - 10px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
-  mask: radial-gradient(circle, transparent calc(var(--wheel-r) - 11px), #000 calc(var(--wheel-r) - 10px), #000 calc(var(--wheel-r) - 5px), transparent calc(var(--wheel-r) - 4px)); /* taste-skill-ignore: draws the dial tick marks (brief) */
+  background: repeating-conic-gradient(color-mix(in srgb, var(--ink-2) 40%, transparent) 0deg 0.45deg, transparent 0.45deg 3deg); /* taste-skill-ignore: dotted outer orbit */
+  -webkit-mask: radial-gradient(circle, transparent calc(var(--wheel-r) * 0.935 - 1.5px), #000 calc(var(--wheel-r) * 0.935 - 1px), #000 calc(var(--wheel-r) * 0.935 + 1px), transparent calc(var(--wheel-r) * 0.935 + 1.5px));
+  mask: radial-gradient(circle, transparent calc(var(--wheel-r) * 0.935 - 1.5px), #000 calc(var(--wheel-r) * 0.935 - 1px), #000 calc(var(--wheel-r) * 0.935 + 1px), transparent calc(var(--wheel-r) * 0.935 + 1.5px)); /* taste-skill-ignore: dotted outer orbit */
+  will-change: transform;
 }
 
-/* Soft accent glow where the active item rests; breathes slowly */
-.wheel__glow {
+/* Inner satellites: a dot riding each inner ring (CSS rotation only) */
+.wheel__sats { position: absolute; inset: 0; }
+.wheel__sat > i {
   position: absolute;
-  inset: 0;
+  left: 50%;
+  top: 0;
+  width: 0.3125rem;
+  height: 0.3125rem;
+  translate: -50% -50%;
   border-radius: 50%;
-  background: radial-gradient(circle at var(--glow-at, 100% 50%), /* taste-skill-ignore: brief asks for a soft accent glow */
-    color-mix(in srgb, var(--accent) calc(var(--wheel-glow) * 30%), transparent), transparent 44%);
+  background: color-mix(in srgb, var(--ink-2) 85%, transparent);
+}
+.wheel__sat:nth-child(2) > i { width: 0.25rem; height: 0.25rem; background: color-mix(in srgb, var(--accent) 70%, var(--ink-2)); }
+@media (prefers-reduced-motion: no-preference) {
+  .wheel__sat { animation: wheel-orbit var(--t, 60s) linear infinite; animation-direction: var(--dir, normal); }
+}
+@keyframes wheel-orbit { to { rotate: 360deg; } }
+
+/* Comet: one tapered streak, moved and faded by wheel.js (never more than every ~25 s) */
+.wheel__comet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 65%, transparent) 85%, var(--ink)); /* taste-skill-ignore: comet tail */
+  transform-origin: 100% 50%;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+/* The sun: a gentle accent core in a breathing corona, centred on the dial */
+.wheel__sun { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.wheel__sun > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -50%;
+  border-radius: 50%;
+}
+.wheel__core {
+  width: calc(var(--wheel-r) * 0.17);
+  aspect-ratio: 1;
+  background: radial-gradient(circle at 36% 33%, /* taste-skill-ignore: the sun */
+    color-mix(in srgb, var(--accent) 38%, var(--pl-lit)), var(--accent) 52%, color-mix(in srgb, var(--accent) 78%, var(--pl-dark)));
+  box-shadow: 0 0 calc(var(--wheel-r) * 0.06) color-mix(in srgb, var(--accent) 55%, transparent); /* taste-skill-ignore: the sun's own light */
+}
+.wheel__corona {
+  width: calc(var(--wheel-r) * 0.95);
+  aspect-ratio: 1;
+  background: radial-gradient(circle, /* taste-skill-ignore: corona in the accent colour */
+    color-mix(in srgb, var(--accent) 40%, transparent) 0, color-mix(in srgb, var(--accent) 15%, transparent) 30%, transparent 66%);
+}
+.wheel__corona--far {
+  width: calc(var(--wheel-r) * 1.6);
+  background: radial-gradient(circle, /* taste-skill-ignore: outer corona */
+    color-mix(in srgb, var(--accent) 16%, transparent) 0, color-mix(in srgb, var(--accent) 6%, transparent) 38%, transparent 66%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .wheel__glow { animation: wheel-breathe 5.5s var(--ease-in-out) infinite alternate; }
+  .wheel__corona { animation: wheel-pulse 6s var(--ease-in-out) infinite alternate; }
+  .wheel__corona--far { animation-duration: 9s; animation-delay: -3s; }
 }
-@keyframes wheel-breathe { from { --wheel-glow: 0.6; } to { --wheel-glow: 1; } }
-html[data-vt] .wheel__glow { animation-play-state: paused; }   /* venom running: hold still */
+@keyframes wheel-pulse { from { scale: 0.92; opacity: 0.7; } to { scale: 1.07; opacity: 1; } }
+
+/* Pause every ambient animation: hidden tab or a venom theme switch (wheel.js sets the class) */
+.wheel--paused *,
+html[data-vt] .wheel * { animation-play-state: paused !important; }
+
+/* ?fx=off: the wheel only, no ambience */
+.wheel--nofx .wheel__stars,
+.wheel--nofx .wheel__sats,
+.wheel--nofx .wheel__comet { display: none; }
+
+/* Reduced motion: a still sky, no satellites, no comet, no pulse */
+@media (prefers-reduced-motion: reduce) {
+  .wheel__sats,
+  .wheel__comet { display: none; }
+}
 
 /* The bead on the rim marks the active position */
 .wheel__notch {
   position: absolute;
   left: var(--wheel-r);
   top: var(--wheel-r);
-  width: 0.625rem;
-  height: 0.625rem;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: 50%;
   background: var(--accent);
   transform: translate(-50%, -50%);
@@ -267,6 +397,7 @@ html[data-vt] .wheel__glow { animation-play-state: paused; }   /* venom running:
   pointer-events: none;
 }
 
+/* ---------- Planets ---------- */
 .wheel__list {
   position: absolute;
   inset: 0;
@@ -279,53 +410,127 @@ html[data-vt] .wheel__glow { animation-play-state: paused; }   /* venom running:
 .wheel__list:active { cursor: grabbing; }
 .wheel__opt {
   --near: 0;
+  --pl: var(--pl-1);
+  --ps: 1;                            /* planet size, relative to 2.5rem */
   position: absolute;
   left: 0;
   top: 0;
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
+  width: 2.5rem;
   height: 2.5rem;
-  margin: -1.25rem 0 0 -1.25rem;      /* the icon's centre sits on the arc point */
-  transform-origin: 1.25rem 50%;
+  margin: -1.25rem 0 0 -1.25rem;      /* the planet's centre sits on the orbit point */
+  transform-origin: 50% 50%;
   color: var(--ink-2);
   cursor: pointer;
   will-change: transform, opacity;
 }
+.wheel__opt[data-p="1"] { --pl: var(--pl-1); --ps: 1; --detail: radial-gradient(ellipse 55% 38% at 62% 60%, color-mix(in srgb, var(--ok) 30%, transparent), transparent 72%); }
+.wheel__opt[data-p="2"] { --pl: var(--pl-2); --ps: 0.86; --detail: radial-gradient(ellipse 46% 22% at 50% 3%, color-mix(in srgb, var(--pl-lit) 60%, transparent), transparent 82%); }
+.wheel__opt[data-p="3"] { --pl: var(--pl-3); --ps: 0.92; --detail: repeating-linear-gradient(172deg, transparent 0 18%, color-mix(in srgb, var(--pl-lit) 12%, transparent) 18% 28%); }
+.wheel__opt[data-p="4"] { --pl: var(--pl-4); --ps: 0.8; --glyph: oklch(0.24 0.03 245); }
+.wheel__opt[data-p="5"] { --pl: var(--pl-5); --ps: 0.98; --detail: repeating-linear-gradient(176deg, transparent 0 20%, color-mix(in srgb, var(--pl-dark) 14%, transparent) 20% 30%); }
+.wheel__opt[data-p="6"] { --pl: var(--pl-6); --ps: 0.9; }
+.wheel__opt[data-p="7"] { --pl: var(--pl-7); --ps: 0.78; --detail: repeating-linear-gradient(8deg, transparent 0 14%, color-mix(in srgb, var(--pl-dark) 18%, transparent) 14% 22%); }
+.wheel__opt[data-p="8"] { --pl: var(--pl-8); --ps: 0.88; --detail: radial-gradient(circle at 70% 72%, color-mix(in srgb, var(--pl-lit) 16%, transparent), transparent 60%); }
+
 .wheel__icon {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(2.5rem * var(--ps));
+  height: calc(2.5rem * var(--ps));
+  translate: -50% -50%;
+  border-radius: 50%;
   opacity: var(--fade, 1);
+}
+/* Halo: light bleeding around the planet at rest, fading as it leaves */
+.wheel__icon::before {
+  content: "";
+  position: absolute;
+  inset: -62%;
+  border-radius: 50%;
+  background: radial-gradient(circle, /* taste-skill-ignore: halo around the active planet (brief) */
+    color-mix(in srgb, var(--pl-lit) 32%, transparent) 0, color-mix(in srgb, var(--pl) 38%, transparent) 36%, transparent 68%);
+  opacity: var(--near);
+}
+.wheel__body {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    var(--detail, none),
+    radial-gradient(circle at 31% 27%, /* taste-skill-ignore: a lit sphere */
+      color-mix(in oklab, var(--pl) 80%, var(--pl-lit)) 0, var(--pl) 46%, color-mix(in oklab, var(--pl) 66%, var(--pl-dark)) 100%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pl-dark) 22%, transparent); /* taste-skill-ignore: crisp planet edge on pale or deep sky */
+}
+.wheel__opt[data-p="1"] .wheel__body { box-shadow: 0 0 0 1px color-mix(in srgb, var(--pl) 60%, transparent), 0 0 0.5rem color-mix(in srgb, var(--pl) 45%, transparent); } /* atmosphere */
+.wheel__glyph {
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  flex: none;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--surface) 72%, transparent);
-  color: var(--ink);
-  transition: background-color var(--dur-base) ease, color var(--dur-base) ease;
+  color: var(--glyph);
 }
-.wheel__icon svg { width: 1.25rem; height: 1.25rem; }
+.wheel__glyph svg { width: 1.15rem; height: 1.15rem; }
+
+/* Insights: a Saturn ring, half behind the planet and half in front */
+.wheel__ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 218%;
+  height: 66%;
+  translate: -50% -50%;
+  rotate: -20deg;
+  border-radius: 50%;
+  border: 2px solid color-mix(in oklab, var(--pl) 74%, var(--pl-lit));
+  pointer-events: none;
+}
+.wheel__ring--back { opacity: 0.7; }
+.wheel__ring--front { clip-path: inset(50% -6% -6% -6%); }
+
+/* Payments: a small moon in orbit */
+.wheel__moon {
+  position: absolute;
+  inset: -24%;
+  pointer-events: none;
+}
+.wheel__moon > i {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 26%;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--moon);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wheel__moon { animation: wheel-orbit 7.5s linear infinite; }
+}
+
 .wheel__label {
+  position: absolute;
+  left: calc(50% + 1.25rem * var(--ps) + 0.8rem);
+  top: 50%;
+  translate: 0 -50%;
   font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.005em;
   white-space: nowrap;
   color: var(--ink-2);                /* full colour, never faded: AA at every position */
   opacity: var(--label-o, 1);         /* only hidden outright beyond two steps */
+  text-shadow: 0 0 0.6rem color-mix(in srgb, var(--sky-b) 85%, transparent); /* taste-skill-ignore: keeps the label legible over stars */
 }
-.wheel__opt[aria-selected="true"] .wheel__label { color: var(--ink); }
-.wheel__opt[aria-selected="true"] .wheel__icon { background: var(--accent); color: var(--on-accent); }
-.wheel__opt[aria-selected="true"] .wheel__label { font-family: var(--font-display); font-weight: 520; font-size: 1.0625rem; }
+.wheel__opt[aria-selected="true"] .wheel__label { color: var(--ink); font-family: var(--font-display); font-weight: 520; font-size: 1.0625rem; }
 .wheel__list:focus-visible .wheel__opt[aria-selected="true"] .wheel__icon {
   outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 @media (hover: hover) and (pointer: fine) {
-  .wheel__opt:hover .wheel__icon { background: var(--surface); }
-  .wheel__opt[aria-selected="true"]:hover .wheel__icon { background: var(--accent); }
+  .wheel__opt:hover .wheel__icon::before { opacity: max(var(--near), 0.55); }
 }
 
-/* ---------- Under 720px: an arc on the bottom edge ---------- */
+/* ---------- Under 720px: the sun sits at the bottom edge, planets ride the arc above ---------- */
 @media (max-width: 719.98px) {
   .wheel {
     left: 50%;
@@ -337,14 +542,10 @@ html[data-vt] .wheel__glow { animation-play-state: paused; }   /* venom running:
     padding-bottom: env(safe-area-inset-bottom);
   }
   .wheel__dial { left: 0; top: 0; }
-  .wheel__ticks { --tick-from: 0deg; }
-  .wheel__glow { --glow-at: 50% 0%; }
   .wheel__notch { left: var(--wheel-r); top: 0; }
-  .wheel__opt { margin: -1.25rem 0 0 -1.25rem; width: 2.5rem; transform-origin: 50% 50%; }
   .wheel__label {
-    position: absolute;
-    top: 2.85rem;
     left: 50%;
+    top: calc(50% + 1.25rem * var(--ps) + 0.35rem);
     translate: -50% 0;
     font-size: 0.8125rem;
     opacity: clamp(0, calc(var(--near) * 1.6 - 0.6), 1);   /* only the active label reads */

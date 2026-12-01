@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import db
-from app.routers import auth_routes, manage, reports
+from app.routers import auth_routes, imports, manage, reports
 
 app = FastAPI(title="Invoice Tracker API")
 
@@ -30,6 +30,7 @@ def health():
 app.include_router(auth_routes.router)
 app.include_router(reports.router)
 app.include_router(manage.router)
+app.include_router(imports.router)
 
 # Serve the static landing page (Orbix/frontend) at "/". Mounted last so every
 # /api/* route above is matched first; html=True serves index.html for folders.

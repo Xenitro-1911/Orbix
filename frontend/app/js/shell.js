@@ -13,7 +13,10 @@
      }
      ctx = { companyId, company:{company_id,name,role}, user, canWrite }
      document events: "orbixapp:company" {companyId}, "orbixapp:view" {id}
-     hash routes: #/overview #/invoices #/add #/insights #/payments #/setup #/account
+     hash routes: #/overview #/invoices #/import #/add #/insights #/payments #/setup #/account
+     wheel order (number keys 1-8): overview, invoices, import, add, insights,
+       payments, setup, account. The order of these ids is fixed by the shell
+       (CANON below); a registerView "order" only places ids the shell does not know.
    ========================================================================== */
 (function () {
   "use strict";
@@ -90,6 +93,7 @@
       'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + paths + "</svg>";
   }
   var ICONS = {
+    import: icon('<path d="M12 4v10M8 10.5l4 4 4-4"/><path d="M4.5 15v3.5h15V15"/>'),
     overview: icon('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="18" cy="6.5" r="1.6" fill="currentColor" stroke="none"/>'),
     invoices: icon('<path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M10 12h5M10 15.5h5"/>'),
     add: icon('<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>'),
@@ -101,12 +105,17 @@
 
   /* ---------- View registry ---------- */
   var DEFAULTS = [
-    ["overview", "Overview"], ["invoices", "Invoices"], ["add", "Add invoice"], ["insights", "Insights"],
-    ["payments", "Payments"], ["setup", "Setup"], ["account", "Account"]
+    ["overview", "Overview"], ["invoices", "Invoices"], ["import", "Import"], ["add", "Add invoice"],
+    ["insights", "Insights"], ["payments", "Payments"], ["setup", "Setup"], ["account", "Account"]
   ];
+  // Canonical wheel slots. View scripts register with their own (older) order
+  // numbers; for these ids the shell's slot always wins, so the wheel order
+  // is 1 overview 2 invoices 3 import 4 add 5 insights 6 payments 7 setup 8 account.
+  var CANON = {};
+  DEFAULTS.forEach(function (d, i) { CANON[d[0]] = i + 1; });
   var views = {};
-  DEFAULTS.forEach(function (d, i) {
-    views[d[0]] = { id: d[0], label: d[1], order: i + 1, icon: ICONS[d[0]], render: null };
+  DEFAULTS.forEach(function (d) {
+    views[d[0]] = { id: d[0], label: d[1], order: CANON[d[0]], icon: ICONS[d[0]], render: null };
   });
 
   function ordered() {
@@ -120,7 +129,7 @@
     views[def.id] = {
       id: def.id,
       label: def.label || prev.label || def.id,
-      order: def.order != null ? def.order : (prev.order != null ? prev.order : 99),
+      order: CANON[def.id] || (def.order != null ? def.order : (prev.order != null ? prev.order : 99)),
       icon: def.icon || prev.icon || ICONS.overview,
       render: typeof def.render === "function" ? def.render : null
     };

@@ -1,0 +1,133 @@
+/* Import is a document workbench; all colour inherits the shared theme. */
+.oxi { container: oxi / inline-size; color: var(--ink); min-width: 0; padding-block: .5rem 2rem; font-variant-numeric: tabular-nums; }
+.oxi *, .oxi *::before, .oxi *::after { box-sizing: border-box; }
+.oxi [hidden] { display: none !important; }
+.oxi h1, .oxi h2, .oxi h3, .oxi p { margin: 0; }
+.oxi h1 { font-family: var(--font-display); font-size: clamp(1.75rem, 4vw, 2rem); font-weight: 450; line-height: 1.15; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.oxi h2 { font-size: 1.25rem; line-height: 1.3; letter-spacing: -.015em; }
+.oxi h3 { font-size: 1rem; }
+.oxi p { line-height: 1.55; max-width: 65ch; }
+.oxi-head p { color: var(--ink-2); margin-top: .5rem; }
+.oxi button, .oxi input, .oxi select { font: inherit; }
+.oxi :where(button, input, select, [tabindex]):focus-visible, .oxi-drop:focus-within { outline: 2px solid var(--ink); outline-offset: 3px; }
+.oxi :disabled { opacity: .6; cursor: not-allowed; }
+.oxi ::selection { background: var(--ink); color: var(--bg); }
+.oxi input { caret-color: var(--accent); }
+/* Progress is text, never an action or a filled highlight. Keep secondary ink
+   opaque: the shared light/dark tokens already provide AA text contrast. */
+.oxi .oxi-route { display: flex; flex-wrap: wrap; gap: .75rem 1.75rem; padding: 0; margin: 1.5rem 0 2rem; list-style: none; color: var(--ink-2); font-size: .875rem; line-height: 1.6; }
+.oxi .oxi-route, .oxi .oxi-route * { background: none; box-shadow: none; cursor: default; }
+.oxi-route .oxi-route-step { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .4rem; min-width: 0; color: var(--ink-2); font-weight: 400; }
+.oxi-route-label { overflow-wrap: anywhere; text-underline-offset: .4rem; text-decoration-thickness: 2px; }
+.oxi-route .oxi-route-step--complete { color: var(--ok); }
+.oxi-route .oxi-route-step[aria-current="step"] { color: var(--ink); font-weight: 650; }
+.oxi-route-step[aria-current="step"] .oxi-route-label { text-decoration-line: underline; text-decoration-color: var(--accent); }
+.oxi-route-step--optional .oxi-route-label { text-decoration-line: underline; text-decoration-style: dashed; }
+.oxi-route-step--optional[aria-current="step"] .oxi-route-label { text-decoration-style: solid; }
+.oxi-route-note { color: var(--ink-2); font-size: inherit; font-weight: 400; }
+.oxi-route-check { width: .875rem; height: .875rem; flex: none; align-self: center; }
+.oxi-note { color: var(--ink-2); font-size: .875rem; }
+.oxi-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.875rem; max-width: 100%; padding: .65rem 1.15rem; border: 0; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-weight: 650 !important; cursor: pointer; text-align: center; text-decoration: none; line-height: 1.3; overflow-wrap: anywhere; transition: transform 140ms ease-out, background-color 180ms ease-out; }
+.oxi-button--primary { background: var(--accent); color: var(--on-accent); }
+.oxi-button:active:not(:disabled) { transform: scale(.97); }
+.oxi [data-action="confirm"] { position: relative; overflow: hidden; touch-action: manipulation; user-select: none; }
+.oxi [data-action="confirm"]::after { content: ''; position: absolute; inset: auto .75rem .3rem; height: 2px; background: var(--on-accent); transform: scaleX(0); transform-origin: left; }
+.oxi [data-action="confirm"].is-holding::after { transform: scaleX(1); transition: transform 700ms linear; }
+.oxi-suppliers { border: 0; padding: 0; margin: 0 0 1.5rem; min-width: 0; }
+.oxi-suppliers legend { font-weight: 650; margin-bottom: .75rem; }
+.oxi-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+.oxi-chip { border: 1px solid var(--glass-edge); border-radius: 999px; background: var(--surface); color: var(--ink); min-height: 2.75rem; padding: .5rem 1rem; cursor: pointer; overflow-wrap: anywhere; }
+.oxi-chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.oxi-drop { display: grid; justify-items: center; gap: 1rem; text-align: center; padding: clamp(1.5rem, 5cqi, 4rem); border: 1px dashed var(--ink-2); border-radius: var(--radius-l, 1.75rem); background: var(--surface); position: relative; }
+.oxi-drop svg { width: 4rem; height: 4.5rem; color: var(--ink-2); }
+.oxi-drop.is-over { outline: 3px solid var(--accent); outline-offset: 4px; background: var(--surface-2); }
+.oxi-file, .oxi-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.oxi-history { margin-top: 2.5rem; }
+.oxi-history h2 { margin-bottom: 1rem; }
+.oxi-history ul { list-style: none; padding: 0; margin: 0; }
+.oxi-history li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--glass-edge); padding: 1rem 0; align-items: center; }
+.oxi-history li div { display: grid; gap: .25rem; min-width: 0; overflow-wrap: anywhere; }
+.oxi-history li div span { color: var(--ink-2); font-size: .875rem; }
+.oxi-tag { flex: none; border: 1px solid var(--glass-edge); border-radius: 999px; padding: .3rem .6rem; font-size: .75rem; color: var(--ink); background: var(--surface-2); }
+.oxi-toolbar, .oxi-pagebar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.oxi-toolbar { margin-bottom: 1rem; }
+.oxi-toolbar p { overflow-wrap: anywhere; min-width: 0; }
+.oxi-batch { margin-bottom: 1.5rem; min-width: 0; }
+.oxi-batch .oxi-suppliers { margin-bottom: 1rem; }
+.oxi-queue { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(13rem, 16rem); gap: .75rem; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: inline proximity; scrollbar-color: var(--ink-2) var(--surface-2); list-style: none; padding: .25rem .25rem .75rem !important; margin: 0; }
+.oxi-queue-tile { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; min-width: 0; padding: 1rem; background: var(--surface); border: 1px solid var(--glass-edge); border-radius: .75rem; scroll-snap-align: start; font-size: .875rem; line-height: 1.5; }
+.oxi-queue-tile > strong, .oxi-queue-tile p { overflow-wrap: anywhere; }
+.oxi-queue-tile[aria-current="step"] { outline: 2px solid var(--ink); outline-offset: -2px; }
+.oxi-queue-tile .oxi-field { margin-top: auto; }
+.oxi-queue-status { color: var(--ink-2); }
+.oxi-queue-tile--confirmed .oxi-queue-status { color: var(--ok); }
+.oxi-queue-tile--failed .oxi-queue-status { color: var(--danger); }
+.oxi-queue-tile--reading .oxi-queue-status, .oxi-queue-tile--ready .oxi-queue-status { color: var(--ink); font-weight: 650; }
+.oxi-queue-tile select:disabled { opacity: 1; color: var(--ink-2); border-color: var(--glass-edge); }
+.oxi-batch-start, .oxi-summary { display: grid; justify-items: start; gap: 1rem; padding-block: 1rem; }
+.oxi-reading { padding: 1.5rem; background: var(--surface-2); border-radius: .75rem; }
+.oxi-location { display: grid; align-content: start; gap: .6rem; min-width: 0; }
+.oxi-location-candidates { display: grid; gap: .5rem; }
+.oxi-location-match { display: grid; gap: .2rem; min-width: 0; min-height: 2.75rem; padding: .75rem; border: 1px solid var(--ink-2); border-radius: .75rem; text-align: start; background: var(--surface-2); color: var(--ink); cursor: pointer; overflow-wrap: anywhere; }
+.oxi-location-match span { color: var(--ink-2); font-size: .875rem; }
+.oxi-location-match[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
+.oxi-text-link { color: var(--ink); text-underline-offset: .2rem; min-height: 2.75rem; display: inline-flex; align-items: center; justify-self: start; }
+.oxi-workspace { display: grid; gap: 1.5rem; align-items: start; }
+.oxi-document { min-width: 0; padding: .75rem; background: var(--surface-2); border-radius: var(--radius-l, 1.75rem); }
+.oxi-pagebar { margin-bottom: .75rem; font-size: .75rem; }
+.oxi-pagebar .oxi-button { padding: .5rem .75rem; font-size: .75rem; }
+.oxi-page { position: relative; width: 100%; isolation: isolate; overflow: clip; background: var(--surface); }
+.oxi-page-scroll { overflow: auto; max-height: 75svh; border-radius: .5rem; scrollbar-color: var(--ink-2) var(--surface-2); }
+.oxi-page.is-zoomed { width: max(100%, 52rem); }
+.oxi-progress { padding: 1rem; margin-block: 1rem !important; color: var(--ink); background: var(--surface-2); border-radius: 1rem; }
+.oxi-page img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.oxi-preview-image { transition: opacity 180ms ease-out; }
+.oxi-page.is-loading .oxi-preview-image { opacity: .7; }
+.oxi-preview-skeleton { position: absolute; inset: 0; display: grid; align-content: start; gap: 1.5rem; padding: 12% 9%; background: var(--surface); }
+.oxi-preview-skeleton i { display: block; height: 1rem; border-radius: .25rem; background: var(--surface-2); }
+.oxi-preview-skeleton i:first-child { width: 42%; height: 2.5rem; margin-bottom: 12%; }
+.oxi-preview-skeleton i:nth-child(3) { width: 70%; }
+.oxi-preview-skeleton i:last-child { width: 30%; margin-top: 20%; }
+.oxi-preview-notice { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; color: var(--ink-2); font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+.oxi-preview-notice > span { min-width: 0; }
+.oxi-overlay { position: absolute; inset: 0; pointer-events: none; }
+.oxi-word, .oxi-mark { position: absolute; padding: 0; margin: 0; border-radius: 2px; min-width: 2px; min-height: 2px; }
+.oxi-word { pointer-events: auto; background: color-mix(in srgb, var(--accent) 6%, transparent); border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); cursor: crosshair; }
+.oxi-word:focus-visible { z-index: 2; outline-color: var(--ink); background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.oxi-color-0 { --oxi-field: var(--accent); --oxi-line: solid; }
+.oxi-color-1 { --oxi-field: var(--ok); --oxi-line: solid; }
+.oxi-color-2 { --oxi-field: var(--ok); --oxi-line: dashed; }
+.oxi-color-3 { --oxi-field: var(--accent); --oxi-line: dashed; }
+.oxi-color-4 { --oxi-field: var(--ink); --oxi-line: dotted; }
+.oxi-color-5 { --oxi-field: var(--danger); --oxi-line: dashed; }
+.oxi-mark, .oxi-word.is-selected { border: 2px var(--oxi-line) var(--oxi-field); background: color-mix(in srgb, var(--oxi-field) 17%, transparent); }
+.oxi-panel { min-width: 0; display: grid; gap: 1rem; }
+.oxi-panel form { display: grid; gap: 1rem; }
+.oxi-field { display: grid; gap: .45rem; font-size: .875rem; min-width: 0; }
+.oxi-field > span { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; font-weight: 650; }
+.oxi-key { display: inline-block; width: .75rem; height: .75rem; flex: none; border: 2px var(--oxi-line) var(--oxi-field); background: color-mix(in srgb, var(--oxi-field) 20%, transparent); }
+.oxi-field small { color: var(--ink-2); line-height: 1.4; font-weight: 400; }
+.oxi-field [data-status] { margin-left: auto; }
+.oxi-field input, .oxi-field select { border: 1px solid var(--ink-2); color: var(--ink); background: var(--surface); width: 100%; min-width: 0; min-height: 2.875rem; border-radius: .75rem; padding: .65rem .75rem; }
+.oxi-field input[aria-invalid="true"] { border: 2px solid var(--danger); }
+.oxi-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.oxi-selects { display: grid; gap: 1rem; }
+.oxi-warning, .oxi-error { display: grid; gap: .75rem; padding: 1rem; margin-block: .75rem; background: var(--surface); color: var(--ink); border: 1px solid var(--danger); border-radius: 1rem; font-size: .875rem; line-height: 1.55; overflow-wrap: anywhere; }
+.oxi-check { display: flex; align-items: start; gap: .6rem; font-size: .875rem; line-height: 1.5; cursor: pointer; }
+.oxi-check input { flex: none; width: 1.25rem; height: 1.25rem; accent-color: var(--accent); margin-top: .1rem; }
+.oxi-teach-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }
+.oxi-teach-steps button { border: 1px solid var(--glass-edge); border-radius: .65rem; background: var(--surface); color: var(--ink); text-align: start; display: grid; width: 100%; min-height: 2.75rem; padding: .65rem; cursor: pointer; gap: .25rem; }
+.oxi-teach-steps [aria-current] button { border: 2px var(--oxi-line) var(--oxi-field); font-weight: 650; }
+.oxi-teach-steps small { color: var(--ink-2); overflow-wrap: anywhere; }
+.oxi-teach-current { padding-block: .5rem; border-bottom: 2px var(--oxi-line) var(--oxi-field); }
+.oxi-teach-current p { margin-top: .5rem; overflow-wrap: anywhere; }
+.oxi.is-paused *, html[data-vt] .oxi * { animation-play-state: paused !important; }
+.oxi.is-paused *, html[data-vt] .oxi * { transition: none !important; }
+.oxi.is-paused .oxi-drop, html[data-vt] .oxi-drop { backdrop-filter: none; background: var(--surface); }
+@container oxi (min-width: 52rem) { .oxi-workspace { grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 1fr); gap: 2rem; } .oxi-document { position: sticky; top: 5rem; } }
+@container oxi (min-width: 30rem) { .oxi-selects { grid-template-columns: 1fr 1fr; } }
+@container oxi (max-width: 29.99rem) { .oxi-pagebar .oxi-button { flex: 1 1 40%; } .oxi-pagebar > span { flex-basis: 100%; text-align: center; order: -1; } .oxi-queue { grid-auto-columns: minmax(0, 85%); } .oxi-toolbar > .oxi-button { flex-shrink: 0; } }
+@media (prefers-reduced-motion: no-preference) { .oxi-page.is-loading .oxi-preview-skeleton i { animation: oxi-preview-pulse 1400ms ease-in-out infinite alternate; } }
+@keyframes oxi-preview-pulse { from { opacity: .5; } to { opacity: 1; } }
+@media (hover: hover) and (pointer: fine) { .oxi-button:hover:not(:disabled), .oxi-chip:hover:not([aria-pressed="true"]) { background: var(--surface-2); color: var(--ink); } .oxi-word:hover { outline: 2px solid var(--accent); z-index: 2; } }
+@media (prefers-reduced-motion: reduce) { .oxi *, .oxi *::before, .oxi *::after { transition: none !important; animation: none !important; } .oxi-button:active:not(:disabled) { transform: none; } }
