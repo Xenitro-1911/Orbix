@@ -12,6 +12,7 @@
   --topbar-h: 4rem;
   --stage-max: 72rem;
   --view-spin: 4deg;                                   /* view transition tilt */
+  --scene-width: clamp(320px, 34vw, 460px);            /* the 3D wheel's column (desktop) */
 }
 @media (max-width: 719.98px) {
   :root {
@@ -521,8 +522,9 @@ html[data-vt] .wheel * { animation-play-state: paused !important; }
   opacity: var(--label-o, 1);         /* only hidden outright beyond two steps */
   text-shadow: 0 0 0.6rem color-mix(in srgb, var(--sky-b) 85%, transparent); /* taste-skill-ignore: keeps the label legible over stars */
 }
-.wheel__opt[aria-selected="true"] .wheel__label { color: var(--ink); font-family: var(--font-display); font-weight: 520; font-size: 1.0625rem; }
-.wheel__list:focus-visible .wheel__opt[aria-selected="true"] .wheel__icon {
+.wheel__opt.is-selected .wheel__label { color: var(--ink); font-family: var(--font-display); font-weight: 520; font-size: 1.0625rem; }
+.wheel__button:focus-visible .wheel__icon {
+  opacity: 1;                         /* a focused planet returns to full strength, wherever it is on the arc */
   outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
@@ -550,8 +552,76 @@ html[data-vt] .wheel * { animation-play-state: paused !important; }
     font-size: 0.8125rem;
     opacity: clamp(0, calc(var(--near) * 1.6 - 0.6), 1);   /* only the active label reads */
   }
-  .wheel__opt[aria-selected="true"] .wheel__label { font-size: 0.875rem; }
+  .wheel__opt.is-selected .wheel__label { font-size: 0.875rem; }
 }
+
+/* ---------- Real navigation buttons (both renderers) ----------
+   Each planet is a <button>; in 2D it keeps the planet's look and its icon ring. */
+.wheel__button {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  touch-action: none;
+}
+.wheel__button:focus-visible { outline: none; }        /* 2D: the ring sits on the planet icon */
+.wheel__list:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: var(--radius-m); }
+
+/* ---------- 3D layer (Three.js): canvas behind, projected buttons on top ---------- */
+.wheel--3d {
+  top: calc(var(--topbar-h) + 0.5rem);
+  width: var(--scene-width);
+  height: calc(100svh - var(--topbar-h) - 1rem);
+}
+.wheel__scene { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.wheel--3d .wheel__scene { display: block; }
+.wheel--3d .wheel__dial * { animation-play-state: paused !important; }
+.wheel--3d .wheel__dial,
+.wheel--3d .wheel__notch,
+.wheel--3d .wheel__icon { visibility: hidden; }
+.wheel--3d .wheel__list { z-index: 1; }
+.wheel--3d .wheel__opt {
+  width: var(--hit-size, 44px);
+  height: var(--hit-size, 44px);
+  margin: calc(var(--hit-size, 44px) * -0.5) 0 0 calc(var(--hit-size, 44px) * -0.5);
+}
+.wheel--3d .wheel__button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 5px;
+  box-shadow: 0 0 0 5px var(--surface);
+}
+.wheel--3d .wheel__label {
+  left: 50%;
+  top: calc(100% + 0.45rem);
+  translate: -50% 0;
+  max-width: 6rem;
+  width: max-content;
+  padding: 0.15rem 0.4rem;
+  border-radius: var(--radius-s);
+  white-space: normal;
+  text-align: center;
+  font-size: 0.8125rem;
+  line-height: 1.15;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--glass-edge);
+  text-shadow: none;
+  opacity: 1;
+}
+.wheel--3d .wheel__opt.is-selected .wheel__label {
+  left: auto;
+  right: calc(100% + 0.8rem);
+  top: 50%;
+  translate: 0 -50%;
+  font-size: 1rem;
+}
+.wheel--3d ~ .stage { margin-left: var(--scene-width); }
 
 /* ==========================================================================
    Stage: the active view

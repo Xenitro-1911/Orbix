@@ -593,6 +593,10 @@
           go(v.id);
         }
       });
+      window.addEventListener("pagehide", function (event) {
+        // BFCache retains the scene; a full navigation releases its GPU assets.
+        if (!event.persisted && wheel && wheel.destroy) { wheel.destroy(); wheel = null; }
+      });
     }
 
     document.addEventListener("orbix:vt-start", function () { venomBusy = true; });
