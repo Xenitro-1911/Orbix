@@ -23,9 +23,13 @@
    solar system (vendor/three.module.js, loaded with a dynamic import) draws
    the scene, and the navigation stays real HTML <button> elements projected
    onto each planet. Camera elevation: CAMERA_ELEVATION_DEG, overridable with
-   ?cam=<degrees>; the orbital plane is tilted so it is always seen from at
-   least LAYOUT.viewDeg. Planets rest on evenly spaced rings in that one plane
-   (solveLayout keeps planets and label pills apart). Planet models come from
+   ?cam=<degrees>; the system plane is tilted so it is seen from within
+   ORBITS.viewDeg. Every view has its own orbit (PLANET_LAYOUT, at the top of
+   this file): irregular radii with an asteroid belt in the wide gap, slightly
+   eccentric and inclined rings that are the planets' real paths, a slow
+   Kepler-like drift, and the selected planet easing along its orbit to the
+   front-right slot. Label pills follow their planets on the side with room
+   (placeLabels). Planet models come from
    optional modules (planets-a.js, planets-b.js; see loadModels), with the
    built-in models as the per-view fallback. Every scene colour is read from
    the theme tokens and re-read on "orbix:theme" (models are rebuilt then).
@@ -38,6 +42,192 @@
    ========================================================================== */
 (function () {
   "use strict";
+
+  // ORBIT-MODEL-BEGIN
+  /* ---------- The 3D solar system: one orbit per view (hand-tunable) ----------
+     Angles are measured in each orbit's own plane from 3 o'clock (straight right of the
+     sun): positive = towards the viewer (lower on screen), negative = away (higher). The
+     sun sits on the left edge, so every resting angle stays inside about -80..+80 deg.
+     The whole system is scaled to fit the column (fitSystem), so radii and sizes are
+     shares of the outermost orbit, not pixels. */
+  var PLANET_LAYOUT = {
+    //            orbitRadius: semi-major axis, share of the outermost orbit (0..1)
+    //            phaseDeg:    resting angle on the orbit (where it drifts around when not selected)
+    //            eccentricity: 0 = circle, keep <= 0.08 (the sun sits at one focus)
+    //            inclinationDeg: tilt of this orbit against the system plane, keep <= 3
+    //            periodSec:   one full drift cycle; Kepler-like (about radius^1.5): inner = faster
+    //            size:        planet size, share of the base planet size (keep >= 0.7: readable, clickable)
+    account:  { orbitRadius: 0.27, phaseDeg: -34, eccentricity: 0.05, inclinationDeg: 2.2, periodSec: 46,  size: 0.74 },
+    invoices: { orbitRadius: 0.345, phaseDeg: 57,  eccentricity: 0.07, inclinationDeg: 1.1, periodSec: 64,  size: 0.8 },
+    overview: { orbitRadius: 0.43, phaseDeg: -22, eccentricity: 0.03, inclinationDeg: 0.6, periodSec: 90,  size: 1.16 },
+    add:      { orbitRadius: 0.52, phaseDeg: 41,  eccentricity: 0.06, inclinationDeg: 2.7, periodSec: 122, size: 0.84 },
+    // the asteroid belt fills the wide gap here (ORBITS.belt)
+    setup:    { orbitRadius: 0.68, phaseDeg: -52, eccentricity: 0.04, inclinationDeg: 1.6, periodSec: 190, size: 0.86 },
+    payments: { orbitRadius: 0.78, phaseDeg: 66,  eccentricity: 0.08, inclinationDeg: 0.9, periodSec: 240, size: 0.94 },
+    insights: { orbitRadius: 0.885, phaseDeg: -71, eccentricity: 0.05, inclinationDeg: 2.4, periodSec: 300, size: 1.02 },
+    import:   { orbitRadius: 1,    phaseDeg: 39,  eccentricity: 0.06, inclinationDeg: 1.3, periodSec: 370, size: 0.94 }
+  };
+  var ORBITS = {
+    viewDeg: [54, 78],    // the orbital plane is seen from an elevation in this range (camera + plane tilt):
+                          // fitSystem picks the one that lets the system fill the column (taller = more top-down)
+    selectDeg: 14,        // the selected planet's slot: front right, at this angle on its own orbit
+    driftArc: 0.03,       // drift swing either side of the resting phase, as an arc length (share of the outermost
+                          // orbit): inner planets swing through wider angles, faster; none leaves the visible side
+    sunR: 0.08,           // sun radius, share of the outermost orbit
+    planetR: 0.055,       // base planet radius (its unit sphere), share of the outermost orbit
+    minPlanetPx: 13,      // ... but never smaller than this on screen
+    selectSize: 1.4,      // size of the selected planet, the same for every view (always the largest on screen)
+    hoverBoost: 0.1,      // extra size while hovered
+    selectMs: 760,        // a planet's move into the slot; the planet leaving it moves in 55% of this
+    reducedMs: 220,       // the same under reduced motion (no drift then)
+    belt: [0.57, 0.63],    // asteroid belt, between these orbit radii
+    beltCount: 600,       // asteroids at quality "high" (half at "low")
+    margin: 6,            // px kept clear around planets and labels, and from the column edges
+    labelGap: 9.6,        // px between a planet's edge and its pill (0.6rem in app.css)
+    selectGap: 12.8       // the same for the selected planet (0.8rem)
+  };
+  var ORBIT_FALLBACK = { orbitRadius: 0.56, phaseDeg: 80, eccentricity: 0, inclinationDeg: 0, periodSec: 150, size: 0.8 };
+  // Table entry plus derived constants (periapsis and node directions spread by the golden angle)
+  function orbitSpec(id, index) {
+    var t = Object.prototype.hasOwnProperty.call(PLANET_LAYOUT, id) ? PLANET_LAYOUT[id] : ORBIT_FALLBACK, d = Math.PI / 180;
+    return {
+      a: clamp(+t.orbitRadius || 0.5, 0.1, 1.2), phase: (+t.phaseDeg || 0) * d, e: clamp(+t.eccentricity || 0, 0, 0.2),
+      inc: clamp(+t.inclinationDeg || 0, -10, 10) * d, period: Math.max(5, +t.periodSec || 120), size: clamp(+t.size || 1, 0.5, 1.6),
+      peri: (index * 137.508 + 20) * d, node: (index * 61.8 + 35) * d
+    };
+  }
+  // Mirrors the scene's PerspectiveCamera (fov 24, distance 32, target offset so the sun sits near the left edge)
+  function cameraModel(W, H, elevDeg, viewDeg) {
+    var el = elevDeg * Math.PI / 180, tanH = Math.tan(12 * Math.PI / 180), aspect = W / Math.max(1, H);
+    var offset = 32 * tanH * aspect * 0.88, sy = Math.sin(el), cy = Math.cos(el);
+    var ey = sy * 32, ez = cy * 32;
+    return {
+      offset: offset,
+      pxPerUnit: H / (2 * 32 * tanH),              // at the sun's depth
+      tilt: Math.max(0, (viewDeg || ORBITS.viewDeg[0]) - elevDeg) * Math.PI / 180,
+      project: function (x, y, z, out) {
+        var vx = x - offset, vy = y - ey, vz = z - ez;
+        var zc = -(vy * sy + vz * cy);               // depth along the view direction
+        var yc = vy * cy - vz * sy;
+        out = out || {};
+        out.X = (vx / (zc * tanH * aspect) + 1) * W / 2; out.Y = (1 - yc / (zc * tanH)) * H / 2; out.z = zc;
+        return out;
+      }
+    };
+  }
+  // World position of angle nu on an orbit: ellipse with the sun at a focus, inclined about
+  // its node line, then the whole system plane turned about X by tilt. Rings use the same call.
+  function orbitPosition(o, S, nu, tilt, out) {
+    var a = o.a * S, r = a * (1 - o.e * o.e) / (1 + o.e * Math.cos(nu - o.peri));
+    var px = r * Math.cos(nu), pz = r * Math.sin(nu);
+    var nx = Math.cos(o.node), nz = Math.sin(o.node), c = Math.cos(o.inc), s = Math.sin(o.inc);
+    var d = (nx * px + nz * pz) * (1 - c);
+    var x = px * c + nx * d, y = (nz * px - nx * pz) * s, z = pz * c + nz * d;
+    var ct = Math.cos(tilt), st = Math.sin(tilt);
+    out.x = x; out.y = y * ct - z * st; out.z = y * st + z * ct;
+    return out;
+  }
+  // Drift: a slow swing along the orbit around the resting phase (angular speed ~ 1/period)
+  function driftSwing(o) { return ORBITS.driftArc / o.a; }
+  function driftAngle(o, t, still) { return still ? o.phase : o.phase + driftSwing(o) * Math.sin(t * 2 * Math.PI / o.period); }
+  // Selection progress u (0..1, linear in time) to path share: the arriving planet waits a
+  // moment while the leaving one (which moves faster) clears the slot
+  function selectMix(u) { var x = clamp((u - 0.25) / 0.75, 0, 1); return x * x * (3 - 2 * x); }
+  function planetAngle(o, t, still, u) {
+    var f = selectMix(u);
+    return driftAngle(o, t, still) * (1 - f) + ORBITS.selectDeg * Math.PI / 180 * f;
+  }
+  function planetRadius(o, S, u, hover) {
+    var f = selectMix(u);
+    return ORBITS.planetR * S * (o.size * (1 - f) + ORBITS.selectSize * f) * (1 + ORBITS.hoverBoost * (hover || 0));
+  }
+  // Scale (world units of the outermost orbit) so every planet, at every angle it can reach,
+  // fits the column with its full selected size; plus the sun's size. Cached by the caller.
+  function fitSystem(W, H, elevDeg, specs) {
+    var best = null;
+    for (var view = ORBITS.viewDeg[0]; view <= ORBITS.viewDeg[1]; view += 2) {
+      var f = fitAt(W, H, elevDeg, view, specs);
+      if (!best || f.S > best.S * 1.004) best = f;     // a steeper view only when it really gains room
+    }
+    return best;
+  }
+  function fitAt(W, H, elevDeg, view, specs) {
+    var cm = cameraModel(W, H, elevDeg, view), P0 = cm.pxPerUnit, M = ORBITS.margin, d = Math.PI / 180;
+    var sun = cm.project(0, 0, 0), p = {}, q = {}, S = (W - sun.X) / P0;
+    for (var pass = 0; pass < 5; pass++) {
+      var maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      specs.forEach(function (o) {
+        var lo = Math.min(o.phase - driftSwing(o), ORBITS.selectDeg * d), hi = Math.max(o.phase + driftSwing(o), ORBITS.selectDeg * d);
+        for (var k = 0; k <= 12; k++) {
+          orbitPosition(o, S, lo + (hi - lo) * k / 12, cm.tilt, p);
+          cm.project(p.x, p.y, p.z, q);
+          var rad = Math.max(ORBITS.minPlanetPx, planetRadius(o, S, 1, 1) * P0 * 32 / q.z);
+          maxX = Math.max(maxX, q.X + rad); minY = Math.min(minY, q.Y - rad); maxY = Math.max(maxY, q.Y + rad);
+        }
+      });
+      var k2 = Math.min((W - M - sun.X) / (maxX - sun.X), (sun.Y - M) / (sun.Y - minY), (H - M - sun.Y) / (maxY - sun.Y));
+      S *= k2;
+    }
+    return { cam: cm, view: view, S: S, P0: P0, tilt: cm.tilt, sunWorld: ORBITS.sunR * S, sunPx: ORBITS.sunR * S * P0, specs: specs };
+  }
+  // Pills on the side of their planet with room: selected first, then the others nearest the
+  // camera first; a pill keeps its side unless the other side is clearly better. planets:
+  // [{ X, Y, hit, r, selected }]; sizes: each pill's measured sizes; prev: last sides ("l"/"r").
+  // Candidate places: right or left of the planet, level with it or nudged up / down (the pill's
+  // inner edge stays beside the planet). Pills never cover another planet when any place allows it;
+  // overlapping another pill is avoided as far as the room allows.
+  var LABEL_SIDES = ["r", "l", "ru", "lu", "rd", "ld", "ruu", "luu", "rdd", "ldd", "ruuu", "luuu", "rddd", "lddd", "ruuuu", "luuuu", "rdddd", "ldddd"];
+  function labelBox(pl, side, sizes, out) {
+    var gap = pl.selected ? ORBITS.selectGap : ORBITS.labelGap, w = pl.selected ? sizes.selW : sizes.labelW, h = pl.selected ? sizes.selH : sizes.labelH;   // sizes: this pill's
+    var x0 = side.charAt(0) === "l" ? pl.X - pl.r - gap - w : pl.X + pl.r + gap;
+    var v = side.length - 1, dy = side.charAt(1) === "u" ? -v : side.charAt(1) === "d" ? v : 0;
+    var y0 = pl.Y - h / 2 + dy * (h / 2 + pl.r * 0.45);
+    out[0] = x0; out[1] = y0; out[2] = x0 + w; out[3] = y0 + h;
+    return out;
+  }
+  function boxGap(a, b) { return Math.max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3]); }
+  function discBoxGap(X, Y, r, b) {
+    var dx = Math.max(b[0] - X, 0, X - b[2]), dy = Math.max(b[1] - Y, 0, Y - b[3]);
+    return (dx || dy) ? Math.hypot(dx, dy) - r : -r;
+  }
+  var labelOrder = [], labelTmp = [0, 0, 0, 0], labelPlanets = null;
+  function labelFirst(a, b) { return (labelPlanets[b].selected - labelPlanets[a].selected) || (labelPlanets[a].z - labelPlanets[b].z); }
+  function labelCost(planets, idx, side, sizes, W, H, sun, prev, out, b) {
+    var M = ORBITS.margin, n = planets.length, cost = LABEL_SIDES.indexOf(side) > 1 ? 1 + 0.5 * (side.length - 2) : 0;
+    labelBox(planets[idx], side, sizes[idx], b);
+    cost += 40 * Math.max(0, M - b[0], b[2] - (W - M), M - b[1], b[3] - (H - M));
+    cost += 2 * Math.max(0, M - discBoxGap(sun.X, sun.Y, sun.r, b));
+    for (var j = 0; j < n; j++) {
+      if (j === idx) continue;
+      cost += 30 * Math.max(0, M - discBoxGap(planets[j].X, planets[j].Y, planets[j].r, b));
+      if (out[j].placed) cost += 3 * Math.max(0, M - boxGap(out[j], b));
+    }
+    if (prev && prev[idx] === side) cost -= 3;                // hysteresis: no flicker between near-equal places
+    return cost;
+  }
+  // planets: [{ X, Y, r, z, selected }]; sizes: per planet { labelW, labelH, selW, selH }; prev: last places (or null)
+  function placeLabels(planets, sizes, W, H, sun, prev, out) {
+    var n = planets.length, i, k, s;
+    labelOrder.length = 0;
+    for (i = 0; i < n; i++) labelOrder.push(i);
+    labelPlanets = planets; labelOrder.sort(labelFirst); labelPlanets = null;
+    for (i = 0; i < n; i++) { out[i] = out[i] || [0, 0, 0, 0]; out[i].placed = false; }
+    for (var pass = 0; pass < 3; pass++) {                    // greedy, then two passes re-placing each against all
+      for (k = 0; k < n; k++) {
+        var idx = labelOrder[k], best = null, bestCost = Infinity;
+        out[idx].placed = false;
+        for (s = 0; s < LABEL_SIDES.length; s++) {
+          var c = labelCost(planets, idx, LABEL_SIDES[s], sizes, W, H, sun, pass ? null : prev, out, labelTmp);
+          if (pass && LABEL_SIDES[s] === out[idx].side) c -= 3;
+          if (c < bestCost) { bestCost = c; best = LABEL_SIDES[s]; }
+        }
+        labelBox(planets[idx], best, sizes[idx], out[idx]);
+        out[idx].side = best; out[idx].placed = true;
+      }
+    }
+    return out;
+  }
+  // ORBIT-MODEL-END
 
   /* ---------- Tunables ---------- */
   var T = {
@@ -206,138 +396,6 @@
     };
   }
 
-  // LAYOUT-SOLVER-BEGIN
-  /* ---------- Resting layout of the 3D system (pure maths: no Three.js, no DOM) ----------
-     One orbital plane, tilted so it is seen from LAYOUT.viewDeg, with one evenly spaced
-     ring per resting slot. Slot 0 (the selected view) sits at 3 o'clock on the inner
-     ring, next views step down the front of the system, previous views up the back
-     (labels on the sun side of each planet):
-     slot s rests on ring (s > 0 ? 2s-1 : -2s) at angle sign(s) * (lead + (|s|-1) * sigma),
-     where the first step (lead) is wider to clear the bigger selected planet. The inner radius
-     leaves room for the selected label between the sun and the planet; ring spacing
-     and sigma are searched so that, at rest, no planet overlaps another planet or any
-     label and everything stays inside the column. Also run by the layout check script. */
-  var LAYOUT = {
-    viewDeg: 54,          // the orbital plane is seen from this elevation (camera elevation + plane tilt)
-    sunR: 0.046,          // sun radius, as a share of the reference length min(H, 2.2 W)
-    planetR: 0.04,        // planet size (radius of its unit sphere), same reference
-    activeBoost: 0.42,    // extra size of the selected planet
-    hoverBoost: 0.1,      // extra size while hovered or focused
-    labelGap: 9.6,        // px between a planet's hit box and its label, on the sun side (0.6rem in app.css)
-    sideGap: 12.8,        // the same for the selected planet (0.8rem)
-    sunGap: 8,            // px between the sun and the selected label
-    margin: 6             // px kept clear between planets and labels, and from the column's edges
-  };
-  function slotOf(rank, n) { return rank <= Math.floor(n / 2) ? rank : rank - n; }
-  function ringOf(s) { return s > 0 ? 2 * s - 1 : -2 * s; }
-  function angleOf(s, L) { return s === 0 ? 0 : (s > 0 ? 1 : -1) * (L.lead + (Math.abs(s) - 1) * L.sigma); }
-  // Mirrors the scene's PerspectiveCamera (fov 24, distance 32, target offset so the sun sits near the left edge)
-  function cameraModel(W, H, elevDeg) {
-    var el = elevDeg * Math.PI / 180, tanH = Math.tan(12 * Math.PI / 180), aspect = W / Math.max(1, H);
-    var offset = 32 * tanH * aspect * 0.88, sy = Math.sin(el), cy = Math.cos(el);
-    var ey = sy * 32, ez = cy * 32;
-    return {
-      offset: offset,
-      pxPerUnit: H / (2 * 32 * tanH),              // at the sun's depth
-      tilt: Math.max(0, LAYOUT.viewDeg - elevDeg) * Math.PI / 180,
-      project: function (x, y, z) {
-        var vx = x - offset, vy = y - ey, vz = z - ez;
-        var zc = -(vy * sy + vz * cy);               // depth along the view direction
-        var yc = vy * cy - vz * sy;
-        return { X: (vx / (zc * tanH * aspect) + 1) * W / 2, Y: (1 - yc / (zc * tanH)) * H / 2, z: zc };
-      }
-    };
-  }
-  // Point on the tilted plane: local (r cos a, 0, r sin a), plane turned about X by tilt
-  function planePoint(r, angle, tilt, out) {
-    var lz = r * Math.sin(angle);
-    out.x = r * Math.cos(angle); out.y = -lz * Math.sin(tilt); out.z = lz * Math.cos(tilt);
-    return out;
-  }
-  // Screen boxes of every resting slot; issues listed when report is true
-  function layoutBoxes(o, L, report) {
-    var cm = L.cam, n = o.n, items = [], p = { x: 0, y: 0, z: 0 }, M = LAYOUT.margin;
-    var sun = cm.project(0, 0, 0);
-    for (var rank = 0; rank < n; rank++) {
-      var s = slotOf(rank, n), r = L.R0 + ringOf(s) * L.dR;
-      planePoint(r, angleOf(s, L), cm.tilt, p);
-      var q = cm.project(p.x, p.y, p.z);
-      var rad = (s === 0 ? L.actPx : L.basePx) * 32 / q.z;     // projected radius of the unit sphere
-      var hit = clamp(2 * rad, 44, 100), box;
-      // Labels sit on the sun side of their planet, vertically centred on it
-      var gap = s === 0 ? LAYOUT.sideGap : LAYOUT.labelGap, w = s === 0 ? o.selW : o.labelW, h = s === 0 ? o.selH : o.labelH;
-      box = [q.X - hit / 2 - gap - w, q.Y - h / 2, q.X - hit / 2 - gap, q.Y + h / 2];
-      items.push({ s: s, X: q.X, Y: q.Y, r: rad, box: box });
-    }
-    var overlap = 0, minGap = Infinity, issues = [];
-    function note(gap, what, hard) {      // hard: checked, but not part of the spacing score
-      if (gap < 0) { overlap += -gap; if (report) issues.push(what + " overlap by " + (-gap).toFixed(1) + "px"); }
-      else if (!hard && gap < minGap) minGap = gap;
-    }
-    function boxGap(a, b) { return Math.max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3]); }
-    function discBox(d, b) {
-      var dx = Math.max(b[0] - d.X, 0, d.X - b[2]), dy = Math.max(b[1] - d.Y, 0, d.Y - b[3]);
-      return (dx || dy) ? Math.hypot(dx, dy) - d.r : -d.r;
-    }
-    for (var i = 0; i < n; i++) {
-      var a = items[i];
-      // inside the column (hard: the nav covers the view beyond W)
-      var out = Math.max(M - (a.X - a.r), (a.X + a.r) - (o.W - M), M - (a.Y - a.r), (a.Y + a.r) - (o.H - M),
-        M - a.box[0], a.box[2] - (o.W - M), M - a.box[1], a.box[3] - (o.H - M));
-      if (out > 0) { overlap += out * 4; if (report) issues.push("slot " + a.s + " outside the column by " + out.toFixed(1) + "px"); }
-      note(Math.hypot(a.X - sun.X, a.Y - sun.Y) - a.r - L.sunPx - M, "slot " + a.s + " planet / sun", a.s === 0);
-      if (a.s === 0) note(discBox({ X: sun.X, Y: sun.Y, r: L.sunPx }, a.box) - LAYOUT.sunGap + 0.5, "selected label / sun", true);
-      for (var j = 0; j < n; j++) {
-        if (j === i) continue;
-        var b = items[j];
-        if (j > i) {
-          note(Math.hypot(a.X - b.X, a.Y - b.Y) - a.r - b.r - M, "planets " + a.s + "/" + b.s);
-          note(boxGap(a.box, b.box) - M, "labels " + a.s + "/" + b.s);
-        }
-        note(discBox(a, b.box) - M, "planet " + a.s + " / label " + b.s);
-      }
-    }
-    return { items: items, overlap: overlap, minGap: minGap === Infinity ? 0 : minGap, issues: issues };
-  }
-  // o: { W, H, elevDeg, n, labelW, labelH, selW, selH } (px). Returns world-unit radii and the angle step.
-  function solveLayout(o) {
-    var cm = cameraModel(o.W, o.H, o.elevDeg), P0 = cm.pxPerUnit, ref = Math.min(o.H, 2.2 * o.W);
-    var sunPx = LAYOUT.sunR * ref, sunX = cm.project(0, 0, 0).X, basePx, actPx, R0px, best = null;
-    function sizes(k) {                  // k < 1 only when the column is too small for full-size planets
-      basePx = LAYOUT.planetR * ref * k; actPx = basePx * (1 + LAYOUT.activeBoost);
-      R0px = sunPx + LAYOUT.sunGap + o.selW + LAYOUT.sideGap + clamp(2 * actPx, 44, 100) / 2;
-      R0px = Math.max(sunPx + actPx + LAYOUT.margin, Math.min(R0px, o.W - LAYOUT.margin - actPx - sunX));
-    }
-    function make(dRpx, deg, extra) {
-      return { cam: cm, R0: R0px / P0, dR: dRpx / P0, sigma: deg * Math.PI / 180, lead: (deg + extra) * Math.PI / 180,
-               sunPx: sunPx, basePx: basePx, actPx: actPx, P0: P0, R0px: R0px, dRpx: dRpx, sigmaDeg: deg, leadDeg: deg + extra, tilt: cm.tilt };
-    }
-    sizes(1);
-    if (o.n < 2) return make(40, 20, 0);
-    // Coarse grid, then a fine pass around the best cell: about 4k evaluations per size step,
-    // 8-60 ms in node. Runs only when the column or label sizes change (the result is cached).
-    function search(d0, d1, dd, s0, s1, ds, e0, e1, de) {
-      for (var dRpx = d0; dRpx <= d1; dRpx += dd)
-        for (var deg = s0; deg <= s1; deg += ds)
-          for (var extra = e0; extra <= e1; extra += de) {
-            var L = make(dRpx, deg, extra), B = layoutBoxes(o, L, false);
-            L.score = B.overlap > 0 ? -1000 * B.overlap : B.minGap - 0.05 * Math.abs(deg - 22) - 0.05 * extra;
-            if (!best || L.score > best.score) best = L;
-          }
-    }
-    for (var k = 1; k >= 0.69; k -= 0.1) {
-      sizes(k); best = null;
-      search(14, 122, 6, 6, 42, 3, 0, 36, 4);
-      var c = best;
-      search(Math.max(10, c.dRpx - 5), c.dRpx + 5, 1, Math.max(4, c.sigmaDeg - 2.5), c.sigmaDeg + 2.5, 0.5,
-        Math.max(0, c.leadDeg - c.sigmaDeg - 3), c.leadDeg - c.sigmaDeg + 3, 1);
-      best.sizeK = k;
-      if (best.score >= 0) break;        // clear: keep this size
-    }
-    return best;
-  }
-  // LAYOUT-SOLVER-END
-
   // Camera elevation, with the ?cam=<degrees> override
   function cameraElevation() {
     var elevation = CAMERA_ELEVATION_DEG;
@@ -347,47 +405,43 @@
     } catch (e) { /* default */ }
     return elevation;
   }
-  // Where planet i is drawn for a (fractional) wheel position, shared by the scene and the
-  // pending layout: it glides from its slot to the next along the rings; the planet that
-  // wraps from the far back to the far front travels round behind the sun instead
-  function orbitPoint(i, position, count, L, out) {
-    var baseIndex = Math.floor(position), fraction = position - baseIndex;
-    var sA = slotOf(((i - baseIndex) % count + count) % count, count);
-    var sB = slotOf(((i - baseIndex - 1) % count + count) % count, count);
-    var aA = angleOf(sA, L), aB = angleOf(sB, L), turn = aB - aA;
-    if (count > 1 && sB !== sA - 1) turn += turn > 0 ? -Math.PI * 2 : Math.PI * 2;
-    var rA = L.R0 + ringOf(sA) * L.dR, rB = L.R0 + ringOf(sB) * L.dR;
-    return planePoint(rA + (rB - rA) * fraction, aA + turn * fraction, L.tilt, out);
-  }
-  // Every label measured both ways (plain and selected pill) on a hidden probe, so the layout
-  // holds whichever view is selected, without touching the real buttons
+  // Every label measured both ways (plain and selected pill) on a hidden probe, per view, so the
+  // pills can be placed for whichever view is selected without touching the real buttons
   function measureLabels(nav, items) {
-    var lw = 0, lh = 0, sw = 0, sh = 0, list = nav.querySelector(".wheel__list");
+    var list = nav.querySelector(".wheel__list"), probe = null, label = null;
     if (list) {
-      var probe = document.createElement("li"), label = document.createElement("span");
+      probe = document.createElement("li"); label = document.createElement("span");
       probe.className = "wheel__opt"; probe.setAttribute("aria-hidden", "true");
       probe.style.visibility = "hidden"; probe.style.transform = "none";
       label.className = "wheel__label"; probe.appendChild(label); list.appendChild(probe);
-      items.forEach(function (item) {
+    }
+    var sizes = items.map(function (item) {
+      var lw = 0, lh = 0, sw = 0, sh = 0;
+      if (label) {
         label.textContent = item.label || item.id || "";
         probe.classList.remove("is-selected");
-        lw = Math.max(lw, label.offsetWidth); lh = Math.max(lh, label.offsetHeight);
+        lw = label.offsetWidth; lh = label.offsetHeight;
         probe.classList.add("is-selected");
-        sw = Math.max(sw, label.offsetWidth); sh = Math.max(sh, label.offsetHeight);
-      });
-      list.removeChild(probe);
-    }
-    lw = lw || 104; lh = lh || 26; sw = sw || 122; sh = sh || 32;
-    return { labelW: Math.ceil(lw / 2) * 2, labelH: Math.ceil(lh / 2) * 2, selW: Math.ceil(sw / 2) * 2, selH: Math.ceil(sh / 2) * 2 };
+        sw = label.offsetWidth; sh = label.offsetHeight;
+      }
+      lw = lw || 104; lh = lh || 26; sw = sw || 122; sh = sh || 32;
+      return { labelW: Math.ceil(lw / 2) * 2, labelH: Math.ceil(lh / 2) * 2, selW: Math.ceil(sw / 2) * 2, selH: Math.ceil(sh / 2) * 2 };
+    });
+    if (probe) list.removeChild(probe);
+    return sizes;
   }
-  // The scene and the pending layout solve the same inputs: solve once
-  var solved = { key: "", L: null };
-  function solveLayoutCached(W, H, n, sizes) {
-    var o = { W: W, H: H, elevDeg: cameraElevation(), n: n,
-              labelW: sizes.labelW, labelH: sizes.labelH, selW: sizes.selW, selH: sizes.selH };
-    var key = [o.W, o.H, o.elevDeg, o.n, o.labelW, o.labelH, o.selW, o.selH].join("|");
-    if (key !== solved.key || !solved.L) { solved.key = key; solved.L = solveLayout(o); }
-    return { key: key, L: solved.L };
+  function sizesKey(sizes) { return sizes.map(function (z) { return z.labelW + "x" + z.labelH + "/" + z.selW + "x" + z.selH; }).join(","); }
+  // The scene and the pending layout fit the same column: fit once (orbit specs per view id)
+  var fitted = { key: "", fit: null };
+  function fitFor(W, H, items) {
+    var elev = cameraElevation(), ids = items.map(function (it) { return it.id; });
+    var key = [W, H, elev, ids.join(",")].join("|");
+    if (key !== fitted.key || !fitted.fit) {
+      fitted.key = key;
+      fitted.fit = fitSystem(W, H, elev, ids.map(function (id, i) { return orbitSpec(id, i); }));
+      fitted.fit.key = key;
+    }
+    return fitted.fit;
   }
   // The old renderer below remains live until a complete WebGL frame succeeds.
   // This scene shares its navigation state, spring and input handlers.
@@ -415,7 +469,10 @@
     var width = 1, height = 1, cameraOffset = 0;
     var textures = [];
     var tokens = null, dark = false, modelsKey = "", lightE = Math.PI;
-    var layout = null, layoutKey = "", clock = 0, lastT = 0, frames = 0;
+    var fit = null, layoutKey = "", clock = 0, lastT = 0, frames = 0, ringSel = -1, drawnSel = -1, innerR = 4;
+    // Label pills, placed every frame (no allocation): sizes per view, the planets on screen, the boxes
+    // placeLabels fills, the last sides (hysteresis) and the last values written to each li
+    var labelSizes = [], labelPlanets = [], labelBoxes = [], labelSides = [], labelCss = [], sunScreen = { X: 0, Y: 0, r: 0 };
     var cleanup;
     try {
     cleanup = dispose;
@@ -469,48 +526,81 @@
     var fog = new THREE.Fog(undefined, 38, 145);
     scene.fog = fog;
 
-    // ---- Orbit rings: one plane, one ring per resting slot, evenly spaced ----
-    var ringPlane = new THREE.Group(); scene.add(ringPlane);
-    var RING_SEGMENTS = 160;
+    // ---- Orbit rings: each view's real path (orbitPosition, the same call that moves its planet) ----
+    var ringGroup = new THREE.Group(); scene.add(ringGroup);
+    var RING_SEGMENTS = 180;
     function buildRings(count) {
-      rings.forEach(function (line) { ringPlane.remove(line); });
+      rings.forEach(function (line) { ringGroup.remove(line); });
       ringResources.forEach(function (resource) { resource.dispose(); });
       rings = []; ringResources = [];
       for (var k = 0; k < count; k++) {
-        var vertices = [], colours = [];
-        for (var v = 0; v <= RING_SEGMENTS; v++) {
-          var a = v / RING_SEGMENTS * Math.PI * 2;
-          vertices.push(Math.cos(a), 0, Math.sin(a)); colours.push(1, 1, 1);
-        }
         var geometry = new THREE.BufferGeometry();
-        geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-        geometry.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
+        geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array((RING_SEGMENTS + 1) * 3), 3));
         var material = new THREE.LineBasicMaterial({ vertexColors: true });
         ringResources.push(geometry, material);
         var line = new THREE.Line(geometry, material);
         line.userData.k = k;
-        ringPlane.add(line); rings.push(line);
+        ringGroup.add(line); rings.push(line);
       }
-      if (tokens) colourRings();
+      ringSel = -1;
     }
-    // Thin opaque lines, faded towards --bg by depth (the back of each ring is fainter) and
-    // a little with distance from the sun; the selected planet's ring carries the accent
+    // World vertices of every ring for the current fit (new column size or new items)
+    function shapeRings() {
+      rings.forEach(function (line) {
+        var o = fit.specs[line.userData.k], attr = line.geometry.getAttribute("position");
+        if (!o) return;
+        for (var v = 0; v <= RING_SEGMENTS; v++) {
+          orbitPosition(o, fit.S, v / RING_SEGMENTS * Math.PI * 2, fit.tilt, planeP);
+          attr.setXYZ(v, planeP.x, planeP.y, planeP.z);
+        }
+        attr.needsUpdate = true;
+        line.geometry.computeBoundingSphere();
+      });
+    }
+    // Thin opaque lines in token colours, faded towards --bg with depth (the back of each ring is
+    // fainter) and a little with orbit size; the selected view's ring carries the accent
     var ringA = new THREE.Color(), ringB = new THREE.Color(), ringC = new THREE.Color();
     function colourRings() {
-      var bgC = ringB.set(hexColour(tokens.bg)).clone();
+      if (!tokens) return;
+      var bgC = ringB.set(hexColour(tokens.bg));
       rings.forEach(function (line) {
-        var k = line.userData.k, attr = line.geometry.getAttribute("color");
-        var base = k === 0 ? mixColour(tokens.accent, tokens.bg, dark ? 0.62 : 0.7) : mixColour(tokens.ink2, tokens.bg, dark ? 0.5 : 0.42);
+        var k = line.userData.k, attr = line.geometry.getAttribute("color"), o = fit && fit.specs[k];
+        var base = k === ringSel ? mixColour(tokens.accent, tokens.bg, dark ? 0.62 : 0.7) : mixColour(tokens.ink2, tokens.bg, dark ? 0.5 : 0.42);
         ringA.set(hexColour(base));
         for (var v = 0; v <= RING_SEGMENTS; v++) {
-          var back = (1 - Math.sin(v / RING_SEGMENTS * Math.PI * 2)) / 2;   // 0 front .. 1 back
-          var fade = clamp(0.1 + 0.62 * back + 0.035 * k, 0, 0.88);
+          var back = (1 - Math.sin(v / RING_SEGMENTS * Math.PI * 2)) / 2;   // 0 front .. 1 back (positive angles face the camera)
+          var fade = clamp(0.08 + 0.62 * back + 0.2 * (o ? o.a : 0.5), 0, 0.88);
           ringC.copy(ringA).lerp(bgC, fade);
           attr.setXYZ(v, ringC.r, ringC.g, ringC.b);
         }
         attr.needsUpdate = true;
       });
     }
+
+    // ---- Asteroid belt in the wide gap between the inner and the outer orbits ----
+    // One InstancedMesh, placed once in orbit units (beltSpin is scaled by the fit): at most
+    // ORBITS.beltCount rocks, half at quality "low". beltTilt turns it with the system plane;
+    // beltSpin turns it slowly, never under reduced motion. Token colour, dimmed in the light theme.
+    var beltTilt = new THREE.Group(), beltSpin = new THREE.Group();
+    beltTilt.add(beltSpin); scene.add(beltTilt);
+    var beltCount = Math.min(600, QUALITY === "low" ? Math.round(ORBITS.beltCount / 2) : ORBITS.beltCount);
+    var beltMaterial = own(new THREE.MeshBasicMaterial());
+    var belt = own(new THREE.InstancedMesh(own(new THREE.IcosahedronGeometry(1, 0)), beltMaterial, beltCount));
+    (function () {
+      var r = rng(4093), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+      var p = new THREE.Vector3(), sc = new THREE.Vector3(), lo = ORBITS.belt[0], span = ORBITS.belt[1] - ORBITS.belt[0];
+      for (var k = 0; k < beltCount; k++) {
+        var a = r() * Math.PI * 2, rad = lo + span * (r() + r()) / 2, size = 0.003 + r() * r() * 0.005;
+        p.set(rad * Math.cos(a), (r() - 0.5) * 0.012, rad * Math.sin(a));
+        q.setFromEuler(e.set(r() * 6.3, r() * 6.3, r() * 6.3));
+        m.compose(p, q, sc.set(size, size * (0.6 + 0.4 * r()), size));
+        belt.setMatrixAt(k, m);
+      }
+      belt.instanceMatrix.needsUpdate = true;
+    })();
+    belt.frustumCulled = false;
+    beltSpin.add(belt);
 
     // ---- Atmosphere: a fresnel rim-glow shell for models that declare one ----
     var shellGeometry = own(new THREE.SphereGeometry(1, 32, 20));
@@ -687,7 +777,7 @@
       var body = {
         item: item, index: index, module: false, model: null, shell: null,
         holder: new THREE.Group(), tilt: new THREE.Group(), spinner: new THREE.Group(),
-        hover: 0, hoverTarget: 0, depthZ: 0, size: 0,
+        hover: 0, hoverTarget: 0, depthZ: 0, size: 0, u: -1,   // u: selection progress (0 drifting .. 1 in the slot)
         state: { selected: 0, hover: 0, depth: 0, reducedMotion: false }
       };
       body.holder.add(body.tilt); body.tilt.add(body.spinner); scene.add(body.holder);
@@ -704,26 +794,33 @@
       bodies = items.map(makeBody);
       modelsKey = themeKey();
       buildRings(items.length);
+      labelSides = []; labelCss = [];
       layoutKey = ""; relayout();
     }
 
-    // ---- Layout: solved from the column size and the label sizes, cached ----
+    // ---- Layout: the system fitted to the column (cached), pills measured per view ----
     function relayout() {
       if (!bodies.length || !width || !height) return;
-      var solve = solveLayoutCached(width, height, bodies.length, measureLabels(nav, bodies.map(function (b) { return b.item; })));
-      var key = solve.key;
-      if (key === layoutKey && layout) return;
+      var itemsNow = bodies.map(function (b) { return b.item; });
+      labelSizes = measureLabels(nav, itemsNow);
+      var next = fitFor(width, height, itemsNow), key = next.key + "|" + sizesKey(labelSizes);
+      if (key === layoutKey && fit) return;
       layoutKey = key;
-      layout = solve.L;
-      ringPlane.rotation.x = layout.tilt;
-      rings.forEach(function (line) { line.scale.setScalar(layout.R0 + line.userData.k * layout.dR); });
-      sun.scale.setScalar(layout.sunPx / layout.P0 / 0.78);
+      fit = next;
+      innerR = Infinity;
+      bodies.forEach(function (body, i) { body.spec = fit.specs[i]; innerR = Math.min(innerR, body.spec.a * fit.S); });
+      shapeRings(); ringSel = -1;
+      beltTilt.rotation.x = fit.tilt; beltSpin.scale.setScalar(fit.S);
+      sun.scale.setScalar(fit.sunWorld / 0.78);
+      var c = fit.cam.project(0, 0, 0, {});
+      sunScreen.X = c.X; sunScreen.Y = c.Y; sunScreen.r = fit.sunPx;
+      labelSides = []; labelCss = [];
       applyLight();
     }
-    // Soft falloff (LIGHT_DECAY), calibrated so the selected planet's ring (the inner one) gets
-    // lightE: no clipping on its lit side; the outermost ring still gets about 70% of that
+    // Soft falloff (LIGHT_DECAY), calibrated so the innermost orbit gets lightE: no clipping on
+    // its lit side; the outermost orbit still gets about 60% of that
     function applyLight() {
-      light.intensity = lightE * Math.pow(layout ? layout.R0 : 4, LIGHT_DECAY);
+      light.intensity = lightE * Math.pow(fit ? innerR : 4, LIGHT_DECAY);
     }
     function resize() {
       width = nav.clientWidth; height = nav.clientHeight;
@@ -756,6 +853,7 @@
       sunMaterial.color.set(hexColour(t.accent));
       sunMaterial.emissive.set(hexColour(mixColour(t.light, t.accent, 0.6)));
       stars.children.forEach(function (points) { points.material.color.set(hexColour(t.ink)); points.material.opacity = dark ? 0.8 : 0.4; });
+      beltMaterial.color.set(hexColour(mixColour(t.ink2, t.bg, dark ? 0.55 : 0.3)));   // subtle; dimmer on the pale sky
       colourRings();
       textures.forEach(function (entry) { paintTexture(entry, t); });
       var key = themeKey();
@@ -773,36 +871,52 @@
     function setHover(index) {
       bodies.forEach(function (body, i) { body.hoverTarget = i === index ? 1 : 0; });
     }
+    // True while a hover or a selection move is easing (the frame loop then runs at full rate)
     function animating() {
-      for (var i = 0; i < bodies.length; i++) if (Math.abs(bodies[i].hoverTarget - bodies[i].hover) > 0.002) return true;
+      for (var i = 0; i < bodies.length; i++) {
+        var body = bodies[i];
+        if (Math.abs(body.hoverTarget - body.hover) > 0.002) return true;
+        if (body.u >= 0 && drawnSel >= 0 && body.u !== (i === drawnSel ? 1 : 0)) return true;
+      }
       return false;
     }
+    // position: the wheel position (its nearest index is the selected view); drift: the
+    // ambience clock in seconds (frozen while paused, under reduced motion and with ?fx=off)
     function draw(position, drift, options) {
-      if (disposed || !bodies.length || !layout) return;
-      var now = performance.now(), dt = lastT ? clamp((now - lastT) / 1000, 0, 0.1) : 0;
+      if (disposed || !bodies.length || !fit) return;
+      var now = performance.now(), gap = lastT ? (now - lastT) / 1000 : 1;
+      var dt = gap < 0.25 ? clamp(gap, 0, 0.1) : 1 / 60;      // after an idle spell: one frame's step, no jump
       lastT = now;
       var still = reduce.matches || !FX;
       if (!still) clock = (clock + dt) % 3600;
       camera.position.x = cameraOffset + (reduce.matches ? 0 : Math.sin(drift * 0.025) * 0.035);
       camera.lookAt(cameraOffset, 0, 0); camera.updateMatrixWorld(); camera.getWorldDirection(forward);
-      var count = bodies.length;
-      var L = layout, base = L.basePx / L.P0, zMin = Infinity, zMax = -Infinity, i, body;
-      var ease = still ? 1 : 1 - Math.exp(-dt / 0.12);
+      var count = bodies.length, sel = clamp(Math.round(position), 0, count - 1), i, body;
+      if (sel !== ringSel) { ringSel = sel; colourRings(); }
+      drawnSel = sel;
+      // Selection: the selected planet moves along its orbit into the slot over selectMs (reducedMs
+      // under reduced motion); the one leaving moves back to its drifting place in 55% of that
+      var dur = (reduce.matches ? ORBITS.reducedMs : ORBITS.selectMs) / 1000;
+      var ease = still ? 1 : 1 - Math.exp(-dt / 0.12), pxAt32 = fit.P0 * 32, zMin = Infinity, zMax = -Infinity;
       for (i = 0; i < count; i++) {
         body = bodies[i];
-        orbitPoint(i, position, count, L, planeP);
-        body.holder.position.set(planeP.x, planeP.y, planeP.z);
-        var selected = smooth(Math.max(0, 1 - Math.abs(position - i)));
+        var o = body.spec || fit.specs[i], goal = i === sel ? 1 : 0;
+        if (body.u < 0) body.u = goal;                       // first frame: everything at rest
+        else if (body.u < goal) body.u = Math.min(goal, body.u + dt / dur);
+        else if (body.u > goal) body.u = Math.max(goal, body.u - dt / (0.55 * dur));
         body.hover += (body.hoverTarget - body.hover) * ease;
         if (Math.abs(body.hoverTarget - body.hover) < 0.002) body.hover = body.hoverTarget;
-        body.state.selected = selected;
-        body.size = base * (1 + LAYOUT.activeBoost * selected + LAYOUT.hoverBoost * body.hover);
-        body.holder.scale.setScalar(body.size);
-        if (!still) body.spinner.rotation.y = (body.spinner.rotation.y + body.model.spin * dt) % (Math.PI * 2);
+        orbitPosition(o, fit.S, planetAngle(o, drift, still, body.u), fit.tilt, planeP);
+        body.holder.position.set(planeP.x, planeP.y, planeP.z);
         body.depthZ = -tmpV.copy(body.holder.position).applyMatrix4(camera.matrixWorldInverse).z;
+        // the table's size, eased to the common selected size; never below ORBITS.minPlanetPx on screen
+        body.size = Math.max(planetRadius(o, fit.S, body.u, body.hover), ORBITS.minPlanetPx * Math.max(0.1, body.depthZ) / pxAt32);
+        body.holder.scale.setScalar(body.size);
+        body.state.selected = selectMix(body.u);
+        if (!still) body.spinner.rotation.y = (body.spinner.rotation.y + body.model.spin * dt) % (Math.PI * 2);
         zMin = Math.min(zMin, body.depthZ); zMax = Math.max(zMax, body.depthZ);
       }
-      var tanHalf = Math.tan(12 * Math.PI / 180);
+      if (!still) beltSpin.rotation.y = (beltSpin.rotation.y + dt * 0.012) % (Math.PI * 2);
       for (i = 0; i < count; i++) {
         body = bodies[i];
         var st = body.state;
@@ -814,16 +928,23 @@
         }
         // The real <button> follows the planet on screen
         var screen = tmpV.copy(body.holder.position).project(camera), li = options[i];
-        var hitSize = clamp(body.size * height / (Math.max(0.1, body.depthZ) * tanHalf), 44, 100);
+        var X = (screen.x + 1) * width / 2, Y = (1 - screen.y) * height / 2;
+        var rPx = body.size * pxAt32 / Math.max(0.1, body.depthZ), hitSize = clamp(2 * rPx, 44, 100);
         li.style.setProperty("--hit-size", hitSize.toFixed(1) + "px");
-        li.style.transform = "translate3d(" + ((screen.x + 1) * width / 2).toFixed(2) + "px," + ((1 - screen.y) * height / 2).toFixed(2) + "px,0)";
-        li.style.zIndex = String(Math.round(1000 - screen.z * 100));
+        li.style.transform = "translate3d(" + X.toFixed(2) + "px," + Y.toFixed(2) + "px,0)";
+        li.style.zIndex = String(Math.round(1000 - screen.z * 100) + (i === sel ? 1000 : 0));   // the selected view on top
         li.style.pointerEvents = "";
         li.style.setProperty("--near", st.selected.toFixed(3));
         li.style.setProperty("--label-o", "1");
         li.style.setProperty("--fade", "1");
         li.querySelector("button").tabIndex = 0;
+        var lp = labelPlanets[i] || (labelPlanets[i] = { X: 0, Y: 0, z: 0, r: 0, hit: 0, selected: 0 });
+        lp.X = X; lp.Y = Y; lp.z = body.depthZ; lp.r = rPx; lp.hit = hitSize; lp.selected = i === sel ? 1 : 0;
       }
+      // Pills beside their planets, on the side with room (the selected one first, then nearest first)
+      labelPlanets.length = count;
+      placeLabels(labelPlanets, labelSizes, width, height, sunScreen, labelSides.length === count ? labelSides : null, labelBoxes);
+      for (i = 0; i < count; i++) { placePill(options[i], labelBoxes[i], labelPlanets[i], labelCss, i); labelSides[i] = labelBoxes[i].side; }
       // Parallax moves the sky independently; rest positions stay click-stable.
       stars.rotation.y = reduce.matches ? 0 : Math.sin(drift * 0.025) * 0.035 + position * 0.015;
       stars.rotation.x = reduce.matches ? 0 : Math.sin(drift * 0.018) * 0.012;
@@ -847,6 +968,19 @@
     return { setItems: setItems, resize: resize, theme: theme, draw: draw, dispose: dispose,
              hover: setHover, animating: animating, rendered: function () { return frames; } };
     } catch (error) { if (cleanup) cleanup(); throw error; }
+  }
+
+  // A pill's place as offsets from its li's top-left corner (the li is centred on its planet,
+  // hit x hit px); written only when it changes. data-side "l" / "r": the selected pill's
+  // accent edge faces the planet (app.css).
+  function placePill(li, box, pl, cache, i) {
+    var lx = Math.round((box[0] - pl.X + pl.hit / 2) * 2) / 2, ly = Math.round((box[1] - pl.Y + pl.hit / 2) * 2) / 2;
+    var side = box.side.charAt(0), key = lx + "|" + ly + side;
+    if (cache[i] === key) return;
+    cache[i] = key;
+    li.style.setProperty("--lx", lx + "px");
+    li.style.setProperty("--ly", ly + "px");
+    if (li.dataset.side !== side) li.dataset.side = side;
   }
 
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -986,6 +1120,7 @@
       items = next.slice();
       n = items.length;
       list.textContent = "";
+      if (pending) { pending.key = ""; pending.css = []; }   // new buttons: place them and their pills afresh
       opts_ = items.map(function (it, i) {
         var p = PLANETS[it.id] || (i % 8) + 1;
         var li = document.createElement("li");
@@ -1035,6 +1170,8 @@
       syncRenderer();
       nav.classList.toggle("wheel--arc", geo.horizontal);
       nav.classList.toggle("wheel--3d", renderer !== "2d");   // pending already has the scene's column
+      // Narrow 3D column (the 320px minimum): unselected pills are compact, so all eight fit
+      nav.classList.toggle("wheel--compact", renderer !== "2d" && nav.clientWidth < 380);
       if (solar) solar.resize();
       else if (renderer === "pending") layoutPending();
       var rect = dial.getBoundingClientRect();
@@ -1050,53 +1187,61 @@
     }
 
     // ---- Pending: the scene's own layout, without Three.js ----
-    var pending = { key: "", L: null, p: { x: 0, y: 0, z: 0 } };
+    var pending = { key: "", fit: null, W: 0, H: 0, sizes: [], sun: { X: 0, Y: 0, r: 0 }, p: { x: 0, y: 0, z: 0 }, q: {},
+                    planets: [], boxes: [], css: [] };
     function layoutPending() {
       var W = nav.clientWidth, H = nav.clientHeight;
       if (!W || !H || !n) return;
-      var solve = solveLayoutCached(W, H, n, measureLabels(nav, items));
-      if (solve.key === pending.key) return;
-      pending.key = solve.key; pending.L = solve.L;
+      var f = fitFor(W, H, items), sizes = measureLabels(nav, items), key = f.key + "|" + sizesKey(sizes);
+      if (key === pending.key) return;
+      pending.key = key; pending.fit = f; pending.W = W; pending.H = H; pending.sizes = sizes; pending.css = [];
       // Placeholder sized like the scene: sun and corona where the 3D sun will be, one faint
-      // ellipse per orbit ring (its projected outline)
-      var L = solve.L, cm = L.cam, sun = cm.project(0, 0, 0), p = pending.p;
+      // ellipse per orbit (the bounding box of its projected path)
+      var cm = f.cam, sun = cm.project(0, 0, 0, {}), p = pending.p, q = pending.q;
+      pending.sun.X = sun.X; pending.sun.Y = sun.Y; pending.sun.r = f.sunPx;
       placeholder.style.setProperty("--ph-x", sun.X.toFixed(1) + "px");
       placeholder.style.setProperty("--ph-y", sun.Y.toFixed(1) + "px");
-      placeholder.style.setProperty("--ph-r", L.sunPx.toFixed(1) + "px");
+      placeholder.style.setProperty("--ph-r", f.sunPx.toFixed(1) + "px");
       placeholder.querySelectorAll(".wheel__ph-ring").forEach(function (ring) { ring.remove(); });
+      var sel = clamp(Math.round(target), 0, n - 1);
       for (var k = 0; k < n; k++) {
-        var r = L.R0 + k * L.dR, box = [Infinity, Infinity, -Infinity, -Infinity];
-        for (var a = 0; a < 4; a++) {
-          planePoint(r, a * Math.PI / 2, L.tilt, p);
-          var q = cm.project(p.x, p.y, p.z);
+        var box = [Infinity, Infinity, -Infinity, -Infinity];
+        for (var a = 0; a < 48; a++) {
+          orbitPosition(f.specs[k], f.S, a / 48 * Math.PI * 2, f.tilt, p);
+          cm.project(p.x, p.y, p.z, q);
           box[0] = Math.min(box[0], q.X); box[1] = Math.min(box[1], q.Y);
           box[2] = Math.max(box[2], q.X); box[3] = Math.max(box[3], q.Y);
         }
         var ring = document.createElement("i");
-        ring.className = "wheel__ph-ring" + (k === 0 ? " wheel__ph-ring--main" : "");
+        ring.className = "wheel__ph-ring" + (k === sel ? " wheel__ph-ring--main" : "");
         ring.style.cssText = "left:" + box[0].toFixed(1) + "px;top:" + box[1].toFixed(1) + "px;width:" +
           (box[2] - box[0]).toFixed(1) + "px;height:" + (box[3] - box[1]).toFixed(1) + "px";
         placeholder.appendChild(ring);
       }
     }
-    // The real buttons sit where the 3D planets will appear, so focus and clicks work now
+    // The real buttons (and their pills, for keyboard focus) sit where the 3D planets will
+    // appear at rest, so focus and clicks work now
     function drawPending() {
-      var L = pending.L;
-      if (!L) return;
-      var tanHalf = Math.tan(12 * Math.PI / 180), p = pending.p, H = nav.clientHeight;
+      var f = pending.fit;
+      if (!f) return;
+      var sel = clamp(Math.round(pos), 0, n - 1), p = pending.p, q = pending.q, pxAt32 = f.P0 * 32;
       for (var i = 0; i < n; i++) {
-        orbitPoint(i, pos, n, L, p);
-        var q = L.cam.project(p.x, p.y, p.z), li = opts_[i];
-        var selected = smooth(Math.max(0, 1 - Math.abs(pos - i)));
-        var size = L.basePx / L.P0 * (1 + LAYOUT.activeBoost * selected);
-        var hitSize = clamp(size * H / (Math.max(0.1, q.z) * tanHalf), 44, 100);
+        var o = f.specs[i], u = i === sel ? 1 : 0, li = opts_[i];
+        orbitPosition(o, f.S, planetAngle(o, 0, true, u), f.tilt, p);
+        f.cam.project(p.x, p.y, p.z, q);
+        var r = Math.max(ORBITS.minPlanetPx, planetRadius(o, f.S, u, 0) * pxAt32 / Math.max(0.1, q.z)), hitSize = clamp(2 * r, 44, 100);
         li.style.setProperty("--hit-size", hitSize.toFixed(1) + "px");
         li.style.transform = "translate3d(" + q.X.toFixed(2) + "px," + q.Y.toFixed(2) + "px,0)";
         li.style.zIndex = String(Math.round(1000 - q.z * 10));
         li.style.pointerEvents = "";
-        li.style.setProperty("--near", selected.toFixed(3));
+        li.style.setProperty("--near", String(u));
         li.querySelector("button").tabIndex = 0;
+        var pl = pending.planets[i] || (pending.planets[i] = { X: 0, Y: 0, z: 0, r: 0, hit: 0, selected: 0 });
+        pl.X = q.X; pl.Y = q.Y; pl.z = q.z; pl.r = r; pl.hit = hitSize; pl.selected = u;
       }
+      pending.planets.length = n;
+      placeLabels(pending.planets, pending.sizes, pending.W, pending.H, pending.sun, null, pending.boxes);
+      for (i = 0; i < n; i++) placePill(opts_[i], pending.boxes[i], pending.planets[i], pending.css, i);
     }
 
     // ---- Starfield: two canvases, painted only on resize / theme change ----
@@ -1165,7 +1310,9 @@
     function draw() {
       if (!n) return;
       if (use3D()) {
-        try { solar.draw(pos, drift, opts_); } catch (error) { fallback(); }
+        try { solar.draw(pos, drift, opts_); } catch (error) { fallback(); return; }
+        // A selection move started outside the loop (click, keys, reduced motion) runs to the end
+        if (!framing && solar && solar.animating()) kick();
         return;
       }
       if (renderer === "pending") { drawPending(); return; }
@@ -1205,7 +1352,12 @@
     function paused() { return !alive || busy || document.hidden; }
     function ambienceOn() { return FX && !reduce.matches && !paused() && n > 0 && (renderer === "2d" || !!use3D()); }
 
+    var framing = false;                  // inside frame(): it keeps itself running while the scene eases
     function frame(now) {
+      framing = true;
+      try { frameStep(now); } finally { framing = false; }
+    }
+    function frameStep(now) {
       raf = 0;
       if (paused()) { last = 0; return; }
       var dt = last ? Math.min(0.032, (now - last) / 1000) : 1 / 60;
@@ -1235,7 +1387,7 @@
         last = 0;
         return;
       }
-      raf = requestAnimationFrame(frame);
+      if (!raf) raf = requestAnimationFrame(frame);   // draw() may already have asked for the next frame
     }
     function kick() { if (!raf && !paused()) { last = 0; raf = requestAnimationFrame(frame); } }
 
@@ -1309,7 +1461,7 @@
         lastAmb = 0;
         cometAt = Math.max(cometAt, performance.now() + 3000);
         if (safetyDue && renderer === "pending") { safetyDue = false; safetyTimer = setTimeout(onSafety, SAFETY_MS); }
-        if (!reduce.matches || pos !== target) kick();
+        if (!reduce.matches || pos !== target || (use3D() && solar.animating())) kick();
         load3D();
       }
     }

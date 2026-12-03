@@ -663,15 +663,16 @@ html[data-vt] .wheel * { animation-play-state: paused !important; }
   outline-offset: 5px;
   box-shadow: 0 0 0 5px var(--surface);
 }
-/* Label pills sit on the sun side of their planet, vertically centred on it. wheel.js
-   measures them and lays the system out so that, at rest, no pill touches a planet or
-   another pill: keep the 0.6rem / 0.8rem gaps in step with LAYOUT.labelGap / sideGap.
-   Opaque --surface ground with --ink text: AA over stars, rings, the sun or a planet. */
+/* Label pills follow their planet, on the side with room: wheel.js measures every pill,
+   places it each frame (placeLabels: clear of every planet, the sun and, as far as the room
+   allows, the other pills) and sets --lx / --ly, its offset from the planet's hit box, and
+   data-side ("l" / "r"). Keep the 0.6rem / 0.8rem gaps in step with ORBITS.labelGap /
+   selectGap. Opaque --surface ground with --ink text: AA over stars, rings, the sun or a planet. */
 .wheel--3d .wheel__label {
-  left: auto;
-  right: calc(100% + 0.6rem);
-  top: 50%;
-  translate: 0 -50%;
+  left: var(--lx, calc(100% + 0.6rem));
+  right: auto;
+  top: var(--ly, 50%);
+  translate: none;
   width: max-content;
   max-width: none;
   padding: 0.25rem 0.625rem;
@@ -692,15 +693,26 @@ html[data-vt] .wheel * { animation-play-state: paused !important; }
 }
 /* The active view: larger display type and an accent edge on the side facing its planet */
 .wheel--3d .wheel__opt.is-selected .wheel__label {
-  right: calc(100% + 0.8rem);
-  padding: 0.3rem 0.8rem 0.3rem 0.75rem;
+  padding: 0.3rem 0.75rem 0.3rem 0.8rem;
   font-family: var(--font-display);
   font-size: 1rem;
   font-weight: 560;
   border-color: var(--accent);
   box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 2px 8px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.wheel--3d .wheel__opt.is-selected[data-side="l"] .wheel__label {
+  padding: 0.3rem 0.8rem 0.3rem 0.75rem;
+  box-shadow:
     inset -3px 0 0 var(--accent),
     0 2px 8px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+/* The narrowest 3D column (under 380px): compact pills for the unselected views, so all
+   eight fit beside their planets (wheel.js toggles wheel--compact and measures again) */
+.wheel--3d.wheel--compact .wheel__opt:not(.is-selected) .wheel__label {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
 }
 @media (hover: hover) and (pointer: fine) {
   .wheel--3d .wheel__opt:hover .wheel__label { border-color: color-mix(in srgb, var(--accent) 60%, var(--surface)); }
