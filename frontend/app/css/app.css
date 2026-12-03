@@ -900,3 +900,46 @@ html.vt-view:not([data-vt])::view-transition-new(app-view) { animation: view-in 
    view-transition-name, or it would escape the venom mask. (views-setup.css
    names .oxv-confirm permanently; this keeps the theme switch whole.) */
 html[data-vt] * { view-transition-name: none !important; }
+
+/* ==========================================================================
+   Backdrop planet: a decorative quarter of the current view's planet in the
+   top-right corner, drawn by planet-backdrop.js into #backdrop-planet-canvas.
+   The box is a square of side C; the renderer sizes the disc at C / 1.25 with its
+   centre on the box's top-right corner. Shown only with the 3D wheel (the same
+   media condition as the pending 3D column above) and only while data-active="true".
+   ========================================================================== */
+/* body becomes its own stacking layer, so a z-index of -1 places the planet above the
+   body's background but below every in-flow element (the stage) and every positioned
+   one (top bar and theme toggle at 40, wheel at 30, toasts at 70). */
+body.app { isolation: isolate; }
+.backdrop-planet {
+  --bp-size: clamp(350px, 42vw, 650px);
+  /* Worst case (pure white or black planet pixels, mask fully opaque where text starts
+     below the top bar), measured against tokens.css: light 0.12 keeps --ink-2 at >= 5.45:1
+     on --bg; dark 0.18 keeps --ink-2 at >= 4.72:1. Above about 0.19, secondary text fails AA. */
+  --bp-opacity: 0.12;
+  display: none;
+  position: fixed;
+  top: 0;
+  right: 0;                            /* the viewport edge, inside the scrollbar */
+  z-index: -1;
+  width: var(--bp-size);
+  height: var(--bp-size);
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Solid around the corner (the planet's centre), dissolving before the box's left and
+     bottom edges, so the disc never ends on a hard line */
+  -webkit-mask-image: radial-gradient(circle at 100% 0, #000 calc(var(--bp-size) * 0.3), transparent calc(var(--bp-size) * 0.95));
+  mask-image: radial-gradient(circle at 100% 0, #000 calc(var(--bp-size) * 0.3), transparent calc(var(--bp-size) * 0.95));
+}
+[data-theme="dark"] .backdrop-planet { --bp-opacity: 0.18; }
+.backdrop-planet canvas { display: block; width: 100%; height: 100%; }
+@media (min-width: 720px) and (min-height: 541px) {
+  .backdrop-planet[data-active="true"] { display: block; opacity: var(--bp-opacity); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .backdrop-planet { transition: opacity 300ms var(--ease-out), display 300ms allow-discrete; }
+  @starting-style { .backdrop-planet[data-active="true"] { opacity: 0; } }
+}

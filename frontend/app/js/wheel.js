@@ -1309,6 +1309,7 @@
 
     function draw() {
       if (!n) return;
+      publishSelection(items[clamp(Math.round(pos), 0, n - 1)].id);   // read-only mirror, see publishSelection
       if (use3D()) {
         try { solar.draw(pos, drift, opts_); } catch (error) { fallback(); return; }
         // A selection move started outside the loop (click, keys, reduced motion) runs to the end
@@ -1707,5 +1708,49 @@
     };
   }
 
-  window.OrbixWheel = { create: create, tunables: T };
+  /* ---------- Read-only orbit state for other scripts (the backdrop planet) ----------
+     window.OrbixWheel.selectedId: the view id drawn as selected (round(pos), the same index
+       the 3D scene puts in the slot), or the one being moved TO; null before the first draw.
+     window.OrbixWheel.transition: null, or { from, to, progress } while a selection move runs;
+       progress is selectMix() of linear time over selectDurationMs (the wheel's own selection
+       easing), updated on every animation frame, restarted at 0 when a move is interrupted.
+     window.OrbixWheel.layout: a frozen copy of PLANET_LAYOUT. selectDurationMs: 760, or 220
+       under reduced motion. Every change starts with a document "orbix:wheel-change" event
+       { from, to, duration, reducedMotion } (from null for the initial selection).
+     Nothing here feeds back into the wheel. */
+  var published = { id: null, transition: null, start: 0, raf: 0 };
+  function selectDuration() { return reduce.matches ? ORBITS.reducedMs : ORBITS.selectMs; }
+  function publishSelection(id) {
+    if (id == null || id === published.id) return;
+    var from = published.id, duration = selectDuration();
+    published.id = id;
+    published.transition = { from: from, to: id, progress: 0 };
+    published.start = performance.now();
+    if (!published.raf) published.raf = requestAnimationFrame(stepPublished);
+    try {
+      document.dispatchEvent(new CustomEvent("orbix:wheel-change", {
+        detail: { from: from, to: id, duration: duration, reducedMotion: reduce.matches }
+      }));
+    } catch (error) { /* a listener's error never reaches the wheel */ }
+  }
+  function stepPublished(now) {
+    published.raf = 0;
+    var tr = published.transition;
+    if (!tr) return;
+    if (tr.progress >= 1) { published.transition = null; return; }   // one frame at 1, then null
+    tr.progress = selectMix(clamp((now - published.start) / selectDuration(), 0, 1));
+    published.raf = requestAnimationFrame(stepPublished);
+  }
+  var layoutCopy = {};
+  Object.keys(PLANET_LAYOUT).forEach(function (id) { layoutCopy[id] = Object.freeze(Object.assign({}, PLANET_LAYOUT[id])); });
+  Object.freeze(layoutCopy);
+
+  var api = { create: create, tunables: T };
+  Object.defineProperties(api, {
+    selectedId: { enumerable: true, get: function () { return published.id; } },
+    transition: { enumerable: true, get: function () { return published.transition; } },
+    layout: { enumerable: true, value: layoutCopy },
+    selectDurationMs: { enumerable: true, get: selectDuration }
+  });
+  window.OrbixWheel = api;
 })();

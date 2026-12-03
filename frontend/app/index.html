@@ -43,6 +43,7 @@
   <script src="/js/theme.js" defer></script>
   <script src="/app/js/shell.js" defer></script>
   <script src="/app/js/wheel.js" defer></script>
+  <script src="/app/js/planet-backdrop.js" defer></script>
   <script src="/app/js/views-money.js" defer></script>
   <script src="/app/js/views-setup.js" defer></script>
   <script src="/app/js/views-import.js" defer></script>
@@ -138,5 +139,8 @@
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <noscript><p class="noscript">Orbix needs JavaScript to run. Turn it on and reload the page.</p></noscript>
+
+  <!-- Decorative backdrop planet: drawn by planet-backdrop.js from window.OrbixWheel; styled in app.css -->
+  <div id="backdrop-planet" class="backdrop-planet" aria-hidden="true" data-active="false"><canvas id="backdrop-planet-canvas"></canvas></div>
 </body>
 </html>
