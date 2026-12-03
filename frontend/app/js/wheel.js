@@ -23,9 +23,14 @@
    solar system (vendor/three.module.js, loaded with a dynamic import) draws
    the scene, and the navigation stays real HTML <button> elements projected
    onto each planet. Camera elevation: CAMERA_ELEVATION_DEG, overridable with
-   ?cam=<degrees>. Every scene colour is read from the theme tokens and
-   re-read on "orbix:theme". If WebGL, the import or the context fails, the
-   2D renderer below takes over; it is also the phone layout.
+   ?cam=<degrees>; the orbital plane is tilted so it is always seen from at
+   least LAYOUT.viewDeg. Planets rest on evenly spaced rings in that one plane
+   (solveLayout keeps planets and label pills apart). Planet models come from
+   optional modules (planets-a.js, planets-b.js; see loadModels), with the
+   built-in models as the per-view fallback. Every scene colour is read from
+   the theme tokens and re-read on "orbix:theme" (models are rebuilt then).
+   If WebGL, the import or the context fails, the 2D renderer below takes
+   over; it is also the phone layout.
 
    Internal API (used by shell.js):
      OrbixWheel.create(navEl, { items:[{id,label,icon}], onPick(index) })
@@ -64,6 +69,7 @@
     driftFar: 0.2,        // deg/s of slow star drift, far layer
     driftNear: 0.45,      // deg/s, near layer
     ambientFps: 30,       // ambience (drift, comet) refresh rate
+    sceneFps: 30,         // 3D scene refresh while idle (planet spin, drift); 60 while turning or easing
     cometFirstMs: 9000,   // delay before the first comet
     cometMinMs: 25000,    // shortest gap between comets
     cometJitterMs: 20000, // extra random gap on top of the minimum
@@ -85,6 +91,7 @@
   var RINGS = [0.58, 0.72, 0.86];       // static orbit rings (0.72 is the main orbit)
 
   var CAMERA_ELEVATION_DEG = 14;
+  var LIGHT_DECAY = 0.35;               // sun light falloff exponent: soft, so outer planets stay lit
   var THREE_URL = new URL("../vendor/three.module.js", document.currentScript.src).href;
   var threeLoad;
 
@@ -116,6 +123,8 @@
     out.ink = tok("--ink") || [128, 128, 128];
     out.bg = tok("--bg", "ink"); out.surface = tok("--surface", "bg"); out.surface2 = tok("--surface-2", "surface");
     out.ink2 = tok("--ink-2", "ink"); out.accent = tok("--accent", "ink");
+    // No --accent-2 token exists today: read it if a theme adds one, else accent mixed with ink-2
+    out.accent2 = tok("--accent-2") || mixColour(out.accent, out.ink2, 0.5);
     // The light and the dark end of the theme, whichever way round it is
     out.light = luma(out.surface) >= luma(out.ink) ? out.surface : out.ink;
     out.night = out.light === out.surface ? out.ink : out.surface;
@@ -144,9 +153,188 @@
   }
   function contrastOf(a, b) { var x = relLum(a), y = relLum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
 
+  /* ---------- Planet model modules ----------
+     After Three.js loads, /app/js/planets-a.js and planets-b.js are imported (each is
+     optional). Each exports `models = { "<viewId>": build }`; build(THREE, ctx) returns
+     { group, radius, tilt, spin, atmosphere?, update(dt, t, s), dispose() }. A view whose
+     file, key, build() or update() fails uses the built-in model below and warns once. */
+  var MODEL_URLS = ["planets-a.js", "planets-b.js"].map(function (f) { return new URL(f, document.currentScript.src).href; });
+  var modelsLoad = null, warnedModels = {};
+  var QUALITY = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 || !FX ? "low" : "high";
+  function loadModels() {
+    if (modelsLoad) return modelsLoad;
+    // allSettled by hand: a missing or broken file is simply skipped
+    modelsLoad = Promise.all(MODEL_URLS.map(function (url) {
+      return import(url).then(function (mod) { return mod; }, function () { return null; });
+    })).then(function (mods) {
+      var map = {};
+      mods.forEach(function (mod) {
+        var models = mod && mod.models;
+        if (!models || typeof models !== "object") return;
+        Object.keys(models).forEach(function (id) {
+          if (!Object.prototype.hasOwnProperty.call(map, id) && typeof models[id] === "function") map[id] = models[id];
+        });
+      });
+      return map;
+    }, function () { return {}; });
+    return modelsLoad;
+  }
+  function warnModel(id, why) {
+    if (warnedModels[id]) return;
+    warnedModels[id] = true;
+    console.warn('[wheel] planet model for view "' + id + '": ' + why + "; using the built-in model.");
+  }
+  // Defensive shape check; strict on group and dispose, lenient (defaults) on the rest
+  function validModel(raw) {
+    if (!raw || typeof raw !== "object" || !raw.group || raw.group.isObject3D !== true || typeof raw.dispose !== "function") return null;
+    function num(v, d) { return typeof v === "number" && isFinite(v) ? v : d; }
+    var a = raw.atmosphere, atmosphere = null;
+    if (a && typeof a === "object" && typeof a.color === "string" && /^#[0-9a-f]{6}$/i.test(a.color))
+      atmosphere = { color: a.color, strength: clamp(num(a.strength, 0.5), 0, 1) };
+    return {
+      raw: raw, group: raw.group, atmosphere: atmosphere,
+      radius: clamp(num(raw.radius, 0.7), 0.05, 1),
+      tilt: clamp(num(raw.tilt, 0), -Math.PI, Math.PI),
+      spin: clamp(num(raw.spin, 0), -6, 6),
+      update: typeof raw.update === "function" ? raw.update : null,
+      dispose: raw.dispose
+    };
+  }
+
+  // LAYOUT-SOLVER-BEGIN
+  /* ---------- Resting layout of the 3D system (pure maths: no Three.js, no DOM) ----------
+     One orbital plane, tilted so it is seen from LAYOUT.viewDeg, with one evenly spaced
+     ring per resting slot. Slot 0 (the selected view) sits at 3 o'clock on the inner
+     ring, next views step down the front of the system, previous views up the back
+     (labels on the sun side of each planet):
+     slot s rests on ring (s > 0 ? 2s-1 : -2s) at angle sign(s) * (lead + (|s|-1) * sigma),
+     where the first step (lead) is wider to clear the bigger selected planet. The inner radius
+     leaves room for the selected label between the sun and the planet; ring spacing
+     and sigma are searched so that, at rest, no planet overlaps another planet or any
+     label and everything stays inside the column. Also run by the layout check script. */
+  var LAYOUT = {
+    viewDeg: 54,          // the orbital plane is seen from this elevation (camera elevation + plane tilt)
+    sunR: 0.046,          // sun radius, as a share of the reference length min(H, 2.2 W)
+    planetR: 0.04,        // planet size (radius of its unit sphere), same reference
+    activeBoost: 0.42,    // extra size of the selected planet
+    hoverBoost: 0.1,      // extra size while hovered or focused
+    labelGap: 9.6,        // px between a planet's hit box and its label, on the sun side (0.6rem in app.css)
+    sideGap: 12.8,        // the same for the selected planet (0.8rem)
+    sunGap: 8,            // px between the sun and the selected label
+    margin: 6             // px kept clear between planets and labels, and from the column's edges
+  };
+  function slotOf(rank, n) { return rank <= Math.floor(n / 2) ? rank : rank - n; }
+  function ringOf(s) { return s > 0 ? 2 * s - 1 : -2 * s; }
+  function angleOf(s, L) { return s === 0 ? 0 : (s > 0 ? 1 : -1) * (L.lead + (Math.abs(s) - 1) * L.sigma); }
+  // Mirrors the scene's PerspectiveCamera (fov 24, distance 32, target offset so the sun sits near the left edge)
+  function cameraModel(W, H, elevDeg) {
+    var el = elevDeg * Math.PI / 180, tanH = Math.tan(12 * Math.PI / 180), aspect = W / Math.max(1, H);
+    var offset = 32 * tanH * aspect * 0.88, sy = Math.sin(el), cy = Math.cos(el);
+    var ey = sy * 32, ez = cy * 32;
+    return {
+      offset: offset,
+      pxPerUnit: H / (2 * 32 * tanH),              // at the sun's depth
+      tilt: Math.max(0, LAYOUT.viewDeg - elevDeg) * Math.PI / 180,
+      project: function (x, y, z) {
+        var vx = x - offset, vy = y - ey, vz = z - ez;
+        var zc = -(vy * sy + vz * cy);               // depth along the view direction
+        var yc = vy * cy - vz * sy;
+        return { X: (vx / (zc * tanH * aspect) + 1) * W / 2, Y: (1 - yc / (zc * tanH)) * H / 2, z: zc };
+      }
+    };
+  }
+  // Point on the tilted plane: local (r cos a, 0, r sin a), plane turned about X by tilt
+  function planePoint(r, angle, tilt, out) {
+    var lz = r * Math.sin(angle);
+    out.x = r * Math.cos(angle); out.y = -lz * Math.sin(tilt); out.z = lz * Math.cos(tilt);
+    return out;
+  }
+  // Screen boxes of every resting slot; issues listed when report is true
+  function layoutBoxes(o, L, report) {
+    var cm = L.cam, n = o.n, items = [], p = { x: 0, y: 0, z: 0 }, M = LAYOUT.margin;
+    var sun = cm.project(0, 0, 0);
+    for (var rank = 0; rank < n; rank++) {
+      var s = slotOf(rank, n), r = L.R0 + ringOf(s) * L.dR;
+      planePoint(r, angleOf(s, L), cm.tilt, p);
+      var q = cm.project(p.x, p.y, p.z);
+      var rad = (s === 0 ? L.actPx : L.basePx) * 32 / q.z;     // projected radius of the unit sphere
+      var hit = clamp(2 * rad, 44, 100), box;
+      // Labels sit on the sun side of their planet, vertically centred on it
+      var gap = s === 0 ? LAYOUT.sideGap : LAYOUT.labelGap, w = s === 0 ? o.selW : o.labelW, h = s === 0 ? o.selH : o.labelH;
+      box = [q.X - hit / 2 - gap - w, q.Y - h / 2, q.X - hit / 2 - gap, q.Y + h / 2];
+      items.push({ s: s, X: q.X, Y: q.Y, r: rad, box: box });
+    }
+    var overlap = 0, minGap = Infinity, issues = [];
+    function note(gap, what, hard) {      // hard: checked, but not part of the spacing score
+      if (gap < 0) { overlap += -gap; if (report) issues.push(what + " overlap by " + (-gap).toFixed(1) + "px"); }
+      else if (!hard && gap < minGap) minGap = gap;
+    }
+    function boxGap(a, b) { return Math.max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3]); }
+    function discBox(d, b) {
+      var dx = Math.max(b[0] - d.X, 0, d.X - b[2]), dy = Math.max(b[1] - d.Y, 0, d.Y - b[3]);
+      return (dx || dy) ? Math.hypot(dx, dy) - d.r : -d.r;
+    }
+    for (var i = 0; i < n; i++) {
+      var a = items[i];
+      // inside the column (hard: the nav covers the view beyond W)
+      var out = Math.max(M - (a.X - a.r), (a.X + a.r) - (o.W - M), M - (a.Y - a.r), (a.Y + a.r) - (o.H - M),
+        M - a.box[0], a.box[2] - (o.W - M), M - a.box[1], a.box[3] - (o.H - M));
+      if (out > 0) { overlap += out * 4; if (report) issues.push("slot " + a.s + " outside the column by " + out.toFixed(1) + "px"); }
+      note(Math.hypot(a.X - sun.X, a.Y - sun.Y) - a.r - L.sunPx - M, "slot " + a.s + " planet / sun", a.s === 0);
+      if (a.s === 0) note(discBox({ X: sun.X, Y: sun.Y, r: L.sunPx }, a.box) - LAYOUT.sunGap + 0.5, "selected label / sun", true);
+      for (var j = 0; j < n; j++) {
+        if (j === i) continue;
+        var b = items[j];
+        if (j > i) {
+          note(Math.hypot(a.X - b.X, a.Y - b.Y) - a.r - b.r - M, "planets " + a.s + "/" + b.s);
+          note(boxGap(a.box, b.box) - M, "labels " + a.s + "/" + b.s);
+        }
+        note(discBox(a, b.box) - M, "planet " + a.s + " / label " + b.s);
+      }
+    }
+    return { items: items, overlap: overlap, minGap: minGap === Infinity ? 0 : minGap, issues: issues };
+  }
+  // o: { W, H, elevDeg, n, labelW, labelH, selW, selH } (px). Returns world-unit radii and the angle step.
+  function solveLayout(o) {
+    var cm = cameraModel(o.W, o.H, o.elevDeg), P0 = cm.pxPerUnit, ref = Math.min(o.H, 2.2 * o.W);
+    var sunPx = LAYOUT.sunR * ref, sunX = cm.project(0, 0, 0).X, basePx, actPx, R0px, best = null;
+    function sizes(k) {                  // k < 1 only when the column is too small for full-size planets
+      basePx = LAYOUT.planetR * ref * k; actPx = basePx * (1 + LAYOUT.activeBoost);
+      R0px = sunPx + LAYOUT.sunGap + o.selW + LAYOUT.sideGap + clamp(2 * actPx, 44, 100) / 2;
+      R0px = Math.max(sunPx + actPx + LAYOUT.margin, Math.min(R0px, o.W - LAYOUT.margin - actPx - sunX));
+    }
+    function make(dRpx, deg, extra) {
+      return { cam: cm, R0: R0px / P0, dR: dRpx / P0, sigma: deg * Math.PI / 180, lead: (deg + extra) * Math.PI / 180,
+               sunPx: sunPx, basePx: basePx, actPx: actPx, P0: P0, R0px: R0px, dRpx: dRpx, sigmaDeg: deg, leadDeg: deg + extra, tilt: cm.tilt };
+    }
+    sizes(1);
+    if (o.n < 2) return make(40, 20, 0);
+    // Coarse grid, then a fine pass around the best cell: about 4k evaluations per size step,
+    // 8-60 ms in node. Runs only when the column or label sizes change (the result is cached).
+    function search(d0, d1, dd, s0, s1, ds, e0, e1, de) {
+      for (var dRpx = d0; dRpx <= d1; dRpx += dd)
+        for (var deg = s0; deg <= s1; deg += ds)
+          for (var extra = e0; extra <= e1; extra += de) {
+            var L = make(dRpx, deg, extra), B = layoutBoxes(o, L, false);
+            L.score = B.overlap > 0 ? -1000 * B.overlap : B.minGap - 0.05 * Math.abs(deg - 22) - 0.05 * extra;
+            if (!best || L.score > best.score) best = L;
+          }
+    }
+    for (var k = 1; k >= 0.69; k -= 0.1) {
+      sizes(k); best = null;
+      search(14, 122, 6, 6, 42, 3, 0, 36, 4);
+      var c = best;
+      search(Math.max(10, c.dRpx - 5), c.dRpx + 5, 1, Math.max(4, c.sigmaDeg - 2.5), c.sigmaDeg + 2.5, 0.5,
+        Math.max(0, c.leadDeg - c.sigmaDeg - 3), c.leadDeg - c.sigmaDeg + 3, 1);
+      best.sizeK = k;
+      if (best.score >= 0) break;        // clear: keep this size
+    }
+    return best;
+  }
+  // LAYOUT-SOLVER-END
   // The old renderer below remains live until a complete WebGL frame succeeds.
   // This scene shares its navigation state, spring and input handlers.
-  function createSolarScene(THREE, nav, onLost) {
+  function createSolarScene(THREE, nav, onLost, modelMap) {
     var elevation = CAMERA_ELEVATION_DEG;
     var camParam = new URLSearchParams(location.search).get("cam");
     if (camParam !== null && camParam.trim() && isFinite(Number(camParam))) elevation = clamp(Number(camParam), 5, 90);
@@ -159,32 +347,25 @@
     var scene = new THREE.Scene();
     var camera = new THREE.PerspectiveCamera(24, 1, 0.1, 180);
     var el = elevation * Math.PI / 180;
-    var ambient = new THREE.AmbientLight(undefined, 1.5);      // colours come from theme()
-    var light = new THREE.PointLight(undefined, 230, 0, 1.4);
+    // Lights (colours and strengths from theme()): a weak ambient fill, the sun, and a
+    // faint rim light from behind the system so night sides keep a readable silhouette
+    var ambient = new THREE.AmbientLight(undefined, 0.3);
+    var light = new THREE.PointLight(undefined, 1, 0, LIGHT_DECAY);
     light.position.set(0, 0, 0);
-    scene.add(ambient, light);
-    var resources = new Set(), modelResources = new Set(), buildingBodies = false;
-    var bodies = [], orbits = [], disposed = false;
-    var width = 1, height = 1, cameraOffset = 0, lastItems = [];
+    var rimLight = new THREE.DirectionalLight(undefined, 0.6);
+    rimLight.position.set(-5, 9, -26);                     // behind and above, as seen from the camera
+    scene.add(ambient, light, rimLight);
+    var resources = new Set(), ringResources = [];
+    var bodies = [], rings = [], disposed = false;
+    var width = 1, height = 1, cameraOffset = 0;
     var textures = [];
+    var tokens = null, dark = false, modelsKey = "", lightE = Math.PI;
+    var layout = null, layoutKey = "", clock = 0, lastT = 0;
     var cleanup;
     try {
     cleanup = dispose;
-    var forward = new THREE.Vector3(), ray = new THREE.Vector3();
-    var lanes = [[0.78, 0.49], [0.27, 0.16], [0.62, 0.23], [0.29, 0.34], [0.54, 0.61], [0.24, 0.69], [0.74, 0.81], [0.40, 0.88]];
-    function own(resource) {
-      resources.add(resource);
-      if (buildingBodies) modelResources.add(resource);
-      return resource;
-    }
-    function material(flat) {
-      return own(new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0, flatShading: !!flat }));
-    }
-    function mesh(geometry, mat, parent) {
-      var object = new THREE.Mesh(own(geometry), mat);
-      parent.add(object);
-      return object;
-    }
+    var forward = new THREE.Vector3(), tmpV = new THREE.Vector3(), planeP = { x: 0, y: 0, z: 0 };
+    function own(resource) { resources.add(resource); return resource; }
     // Procedural textures: their canvases are repainted with token colours in theme()
     function texture(kind) {
       var cv = document.createElement("canvas"); cv.width = cv.height = 128;
@@ -217,7 +398,7 @@
     }
     var sun = new THREE.Group(); scene.add(sun);
     var sunMaterial = own(new THREE.MeshStandardMaterial({ emissiveIntensity: 1.2 }));
-    mesh(new THREE.SphereGeometry(0.78, 32, 24), sunMaterial, sun);
+    sun.add(new THREE.Mesh(own(new THREE.SphereGeometry(0.78, 32, 24)), sunMaterial));
     var corona = new THREE.Sprite(own(new THREE.SpriteMaterial({ map: texture("glow"), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })));
     corona.scale.set(6, 6, 1); sun.add(corona);
     var stars = new THREE.Group(); scene.add(stars);
@@ -233,168 +414,383 @@
     var fog = new THREE.Fog(undefined, 38, 145);
     scene.fog = fog;
 
-    // Each id has a silhouette/detail independent of colour. All details are
-    // actual geometry receiving the sun's point light, without image assets.
-    // Materials are kept on the group so theme() can recolour them in place.
-    function planet(item, index) {
-      var id = PLANETS[item.id] || index % 8 + 1;
-      var group = new THREE.Group();
-      var mats = { id: id, base: material(id === 8), pale: material(), dark: material(), rim: material() };
-      group.userData.mats = mats;
-      mesh(id === 8 ? new THREE.IcosahedronGeometry(0.57, 0) : new THREE.SphereGeometry(0.55, 28, 20), mats.base, group);
+    // ---- Orbit rings: one plane, one ring per resting slot, evenly spaced ----
+    var ringPlane = new THREE.Group(); scene.add(ringPlane);
+    var RING_SEGMENTS = 160;
+    function buildRings(count) {
+      rings.forEach(function (line) { ringPlane.remove(line); });
+      ringResources.forEach(function (resource) { resource.dispose(); });
+      rings = []; ringResources = [];
+      for (var k = 0; k < count; k++) {
+        var vertices = [], colours = [];
+        for (var v = 0; v <= RING_SEGMENTS; v++) {
+          var a = v / RING_SEGMENTS * Math.PI * 2;
+          vertices.push(Math.cos(a), 0, Math.sin(a)); colours.push(1, 1, 1);
+        }
+        var geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+        geometry.setAttribute("color", new THREE.Float32BufferAttribute(colours, 3));
+        var material = new THREE.LineBasicMaterial({ vertexColors: true });
+        ringResources.push(geometry, material);
+        var line = new THREE.Line(geometry, material);
+        line.userData.k = k;
+        ringPlane.add(line); rings.push(line);
+      }
+      if (tokens) colourRings();
+    }
+    // Thin opaque lines, faded towards --bg by depth (the back of each ring is fainter) and
+    // a little with distance from the sun; the selected planet's ring carries the accent
+    var ringA = new THREE.Color(), ringB = new THREE.Color(), ringC = new THREE.Color();
+    function colourRings() {
+      var bgC = ringB.set(hexColour(tokens.bg)).clone();
+      rings.forEach(function (line) {
+        var k = line.userData.k, attr = line.geometry.getAttribute("color");
+        var base = k === 0 ? mixColour(tokens.accent, tokens.bg, dark ? 0.62 : 0.7) : mixColour(tokens.ink2, tokens.bg, dark ? 0.5 : 0.42);
+        ringA.set(hexColour(base));
+        for (var v = 0; v <= RING_SEGMENTS; v++) {
+          var back = (1 - Math.sin(v / RING_SEGMENTS * Math.PI * 2)) / 2;   // 0 front .. 1 back
+          var fade = clamp(0.1 + 0.62 * back + 0.035 * k, 0, 0.88);
+          ringC.copy(ringA).lerp(bgC, fade);
+          attr.setXYZ(v, ringC.r, ringC.g, ringC.b);
+        }
+        attr.needsUpdate = true;
+      });
+    }
+
+    // ---- Atmosphere: a fresnel rim-glow shell for models that declare one ----
+    var shellGeometry = own(new THREE.SphereGeometry(1, 32, 20));
+    var SHELL = 1.22;                                       // shell radius, times the planet's radius
+    var SHELL_VERT = [
+      "varying vec3 vN;", "varying vec3 vV;",
+      "void main() {",
+      "  vec4 mv = modelViewMatrix * vec4(position, 1.0);",
+      "  vN = normalize(normalMatrix * normal);",
+      "  vV = normalize(-mv.xyz);",
+      "  gl_Position = projectionMatrix * mv;",
+      "}"].join("\n");
+    // Back faces only: strongest just outside the planet's limb, fading to nothing at the shell's edge
+    var SHELL_FRAG = [
+      "uniform vec3 uColor;", "uniform float uStrength;", "uniform float uEdge;",
+      "varying vec3 vN;", "varying vec3 vV;",
+      "void main() {",
+      "  float d = clamp(-dot(normalize(vN), normalize(vV)) / uEdge, 0.0, 1.0);",
+      "  gl_FragColor = vec4(uColor, pow(d, 1.6) * uStrength);",
+      "  #include <colorspace_fragment>",
+      "}"].join("\n");
+    function makeShell(model, fit) {
+      var material = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(model.atmosphere.color) },
+          uStrength: { value: model.atmosphere.strength * (dark ? 0.85 : 0.55) },
+          uEdge: { value: Math.sqrt(1 - 1 / (SHELL * SHELL)) }
+        },
+        vertexShader: SHELL_VERT, fragmentShader: SHELL_FRAG,
+        side: THREE.BackSide, transparent: true, depthWrite: false, fog: false,
+        // additive glows on the dark sky; on the pale sky an additive glow would vanish, so it tints
+        blending: dark ? THREE.AdditiveBlending : THREE.NormalBlending
+      });
+      var shell = new THREE.Mesh(shellGeometry, material);
+      shell.scale.setScalar(model.radius * fit * SHELL);
+      return shell;
+    }
+
+    // ---- Built-in models (also the fallback for any module model that fails) ----
+    // Each view id has a silhouette/detail independent of colour, all real geometry lit
+    // by the sun. Same contract as a module model; fits inside a unit sphere.
+    var BUILTIN_TILT = [0.41, 0.12, 0.47, 0.3, 0.46, 0.05, 0.4, 0.21];
+    var BUILTIN_SPIN = [0.32, 0.2, 0.42, 0.26, 0.36, 0.48, 0.18, 0.3];
+    function builtinModel(item, index, t) {
+      var id = PLANETS[item.id] || index % 8 + 1, made = [];
+      var colours = planetColours(t), base = colours[(id - 1) % colours.length];
+      var soft = mixColour(t.surface, t.accent, 0.85);       // surface end, a breath of accent
+      var hard = mixColour(t.ink, t.accent, 0.8);            // ink end, a breath of accent
+      var first = contrastOf(soft, base) >= contrastOf(hard, base) ? soft : hard;
+      function material(colour, flat) {
+        var m = new THREE.MeshStandardMaterial({ color: hexColour(colour), roughness: 0.86, metalness: 0, flatShading: !!flat });
+        made.push(m); return m;
+      }
+      function mesh(geometry, mat, parent) { made.push(geometry); var o = new THREE.Mesh(geometry, mat); parent.add(o); return o; }
+      var mats = {
+        base: material(base, id === 8), pale: material(first),
+        dark: material(first === soft ? hard : soft), rim: material(mixColour(t.ink, t.accent, 0.65))
+      };
+      var group = new THREE.Group(), inner = new THREE.Group();
+      inner.scale.setScalar(0.92);                             // the broad ring reaches 1.08: fit the unit sphere
+      group.add(inner);
+      mesh(id === 8 ? new THREE.IcosahedronGeometry(0.57, 0) : new THREE.SphereGeometry(0.55, 28, 20), mats.base, inner);
       if (id === 1) { // Raised polar ice cap and two continental shelves.
-        mats.cap = material();
-        var cap = mesh(new THREE.SphereGeometry(0.558, 24, 12, 0, Math.PI * 2, 0, 0.58), mats.cap, group);
+        var cap = mesh(new THREE.SphereGeometry(0.558, 24, 12, 0, Math.PI * 2, 0, 0.58), material(t.light), inner);
         cap.rotation.z = -0.3;
         for (var c = 0; c < 2; c++) {
-          var continent = mesh(new THREE.SphereGeometry(0.2, 12, 8), mats.pale, group);
+          var continent = mesh(new THREE.SphereGeometry(0.2, 12, 8), mats.pale, inner);
           continent.scale.set(1, 0.6, 0.3); continent.position.set(c ? 0.22 : -0.18, c ? -0.18 : 0.07, 0.49);
         }
       } else if (id === 2) { // Three raised crater rims on a rocky body.
         [[-0.18, 0.19], [0.2, -0.08], [-0.12, -0.25]].forEach(function (p) {
-          var crater = mesh(new THREE.TorusGeometry(0.11, 0.032, 6, 18), mats.pale, group);
+          var crater = mesh(new THREE.TorusGeometry(0.11, 0.032, 6, 18), mats.pale, inner);
           crater.position.set(p[0], p[1], Math.sqrt(0.55 * 0.55 - p[0] * p[0] - p[1] * p[1]));
           crater.lookAt(crater.position.clone().multiplyScalar(2));
         });
       } else if (id === 3) { // Geometric equatorial bands on a gas giant.
         [-0.28, -0.09, 0.15, 0.31].forEach(function (y, band) {
-          var belt = mesh(new THREE.TorusGeometry(Math.sqrt(0.55 * 0.55 - y * y), 0.035, 6, 40), band % 2 ? mats.dark : mats.pale, group);
+          var belt = mesh(new THREE.TorusGeometry(Math.sqrt(0.55 * 0.55 - y * y), 0.035, 6, 40), band % 2 ? mats.dark : mats.pale, inner);
           belt.rotation.x = Math.PI / 2; belt.position.y = y;
         });
       } else if (id === 4) { // Two orbiting moons with different sizes.
         [-1, 1].forEach(function (side) {
-          var moon = mesh(new THREE.SphereGeometry(side < 0 ? 0.14 : 0.1, 12, 8), mats.rim, group);
+          var moon = mesh(new THREE.SphereGeometry(side < 0 ? 0.14 : 0.1, 12, 8), mats.rim, inner);
           moon.position.set(side * 0.84, side * 0.25, 0.15);
         });
-      } else if (id === 5) { // Broad inclined Saturn ring, with a second rim.
+      } else if (id === 5) { // Broad inclined ring, with a second rim.
         [0.82, 1.02].forEach(function (r) {
-          var ring = mesh(new THREE.TorusGeometry(r, 0.055, 6, 56), mats.rim, group);
+          var ring = mesh(new THREE.TorusGeometry(r, 0.055, 6, 56), mats.rim, inner);
           ring.rotation.set(1.13, 0.2, -0.32);
         });
       } else if (id === 6) { // Oblate giant with a raised oval storm.
-        group.scale.y = 0.84;
-        mats.storm = material();
-        var storm = mesh(new THREE.SphereGeometry(0.16, 16, 10), mats.storm, group);
+        inner.scale.y *= 0.84;
+        var storm = mesh(new THREE.SphereGeometry(0.16, 16, 10), material(mixColour(t.ink, t.accent, 0.5)), inner);
         storm.scale.set(1.5, 0.65, 0.35); storm.position.set(0.13, -0.08, 0.53);
       } else if (id === 7) { // Three bright meridian ribs on a dark world.
         for (var rib = 0; rib < 3; rib++) {
-          var meridian = mesh(new THREE.TorusGeometry(0.565, 0.025, 5, 40), mats.pale, group);
+          var meridian = mesh(new THREE.TorusGeometry(0.565, 0.025, 5, 40), mats.pale, inner);
           meridian.rotation.y = rib * Math.PI / 3;
         }
       }
-      scene.add(group);
-      return group;
+      return {
+        raw: null, group: group, radius: 0.52, tilt: BUILTIN_TILT[id - 1], spin: BUILTIN_SPIN[id - 1], update: null,
+        atmosphere: id === 1 ? { color: hexColour(mixColour(t.accent, t.light, 0.45)), strength: 0.6 } : null,
+        dispose: function () { made.forEach(function (resource) { resource.dispose(); }); made = []; }
+      };
+    }
+
+    // ---- Bodies: holder (position, scale) > tilt > spinner > model.group ----
+    function modelCtx() {
+      return {
+        palette: { accent: hexColour(tokens.accent), accent2: hexColour(tokens.accent2), ink: hexColour(tokens.ink),
+                   surface: hexColour(tokens.surface), bg: hexColour(tokens.bg) },
+        theme: dark ? "dark" : "light", quality: QUALITY, reducedMotion: reduce.matches || !FX, rng: rng
+      };
+    }
+    function attachModel(body, builtinOnly) {
+      var id = body.item.id, model = null, build = modelMap && Object.prototype.hasOwnProperty.call(modelMap, id) ? modelMap[id] : null;
+      if (!builtinOnly) {
+        if (build) {
+          var raw = null;
+          try {
+            raw = build(THREE, modelCtx());
+            model = validModel(raw);
+            if (!model) warnModel(id, "build() returned an object without a valid group or dispose()");
+          } catch (error) { warnModel(id, "build() threw (" + (error && error.message || error) + ")"); }
+          if (!model && raw && typeof raw.dispose === "function") { try { raw.dispose(); } catch (e) { /* already failing */ } }
+        } else warnModel(id, "no build() for this view in planets-a.js or planets-b.js");
+      }
+      body.module = !!model;
+      if (!model) model = builtinModel(body.item, body.index, tokens);
+      body.model = model;
+      // The layout assumes the unit sphere: a model that reaches further is scaled down to fit
+      var reach = extentOf(model.group), fit = reach > 1 ? 1 / reach : 1;
+      body.tilt.rotation.z = model.tilt;
+      body.spinner.rotation.y = 0;
+      body.spinner.scale.setScalar(fit);
+      body.spinner.add(model.group);
+      if (model.atmosphere) { body.shell = makeShell(model, fit); body.holder.add(body.shell); }
+    }
+    // Furthest transformed vertex from the origin (exact; a bounding box would overestimate)
+    var reachV = new THREE.Vector3(), reachM = new THREE.Matrix4();
+    function extentOf(group) {
+      var max = 0;
+      try {
+        group.updateMatrixWorld(true);             // detached here: world = the group's own transform
+        group.traverse(function (o) {
+          var position = o.geometry && o.geometry.attributes && o.geometry.attributes.position;
+          if (!position || !(o.isMesh || o.isLine || o.isPoints)) return;
+          if (o.isInstancedMesh) {
+            if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+            var sphere = o.geometry.boundingSphere;
+            for (var i = 0; i < o.count; i++) {
+              o.getMatrixAt(i, reachM); reachM.premultiply(o.matrixWorld);
+              reachV.copy(sphere.center).applyMatrix4(reachM);
+              max = Math.max(max, reachV.length() + sphere.radius * reachM.getMaxScaleOnAxis());
+            }
+            return;
+          }
+          for (var k = 0; k < position.count; k++) {
+            max = Math.max(max, reachV.fromBufferAttribute(position, k).applyMatrix4(o.matrixWorld).length());
+          }
+        });
+      } catch (error) { return 1; }
+      return isFinite(max) && max > 0 ? max : 1;
+    }
+    function detachModel(body) {
+      if (body.shell) { body.holder.remove(body.shell); body.shell.material.dispose(); body.shell = null; }
+      if (!body.model) return;
+      body.spinner.remove(body.model.group);
+      try { body.model.dispose.call(body.model.raw || body.model); } catch (error) { /* the model is going anyway */ }
+      body.model = null;
+    }
+    function makeBody(item, index) {
+      var body = {
+        item: item, index: index, module: false, model: null, shell: null,
+        holder: new THREE.Group(), tilt: new THREE.Group(), spinner: new THREE.Group(),
+        hover: 0, hoverTarget: 0, depthZ: 0, size: 0,
+        state: { selected: 0, hover: 0, depth: 0, reducedMotion: false }
+      };
+      body.holder.add(body.tilt); body.tilt.add(body.spinner); scene.add(body.holder);
+      attachModel(body, false);
+      return body;
     }
     function clearBodies() {
-      bodies.concat(orbits).forEach(function (object) {
-        scene.remove(object);
-      });
-      modelResources.forEach(function (resource) { resource.dispose(); resources.delete(resource); });
-      modelResources.clear();
-      bodies = []; orbits = [];
+      bodies.forEach(function (body) { detachModel(body); scene.remove(body.holder); });
+      bodies = [];
     }
+    function themeKey() { return (dark ? "dark|" : "light|") + [tokens.accent, tokens.accent2, tokens.ink, tokens.surface, tokens.bg].map(hexColour).join(","); }
     function setItems(items) {
-      clearBodies(); lastItems = items.slice();
-      buildingBodies = true;
-      try {
-      items.forEach(function (item, index) {
-        bodies.push(planet(item, index));
-        var vertices = [];
-        for (var v = 0; v <= 128; v++) { var a = v / 128 * Math.PI * 2; vertices.push(Math.cos(a), 0, Math.sin(a)); }
-        var geometry = own(new THREE.BufferGeometry()); geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
-        var line = new THREE.Line(geometry, own(new THREE.LineBasicMaterial({ transparent: true, opacity: 0.24 })));
-        scene.add(line); orbits.push(line);
-      });
-      } finally { buildingBodies = false; }
+      clearBodies();
+      bodies = items.map(makeBody);
+      modelsKey = themeKey();
+      buildRings(items.length);
+      layoutKey = ""; relayout();
+    }
+
+    // ---- Layout: solved from the column size and the label sizes, cached ----
+    function relayout() {
+      if (!bodies.length || !width || !height) return;
+      // Every label is measured both ways (plain and selected pill) on a hidden probe, so the
+      // layout holds whichever view is selected, without touching the real buttons
+      var lw = 0, lh = 0, sw = 0, sh = 0, list = nav.querySelector(".wheel__list");
+      if (list) {
+        var probe = document.createElement("li"), label = document.createElement("span");
+        probe.className = "wheel__opt"; probe.setAttribute("aria-hidden", "true");
+        probe.style.visibility = "hidden"; probe.style.transform = "none";
+        label.className = "wheel__label"; probe.appendChild(label); list.appendChild(probe);
+        bodies.forEach(function (body) {
+          label.textContent = body.item.label || body.item.id || "";
+          probe.classList.remove("is-selected");
+          lw = Math.max(lw, label.offsetWidth); lh = Math.max(lh, label.offsetHeight);
+          probe.classList.add("is-selected");
+          sw = Math.max(sw, label.offsetWidth); sh = Math.max(sh, label.offsetHeight);
+        });
+        list.removeChild(probe);
+      }
+      lw = lw || 104; lh = lh || 26; sw = sw || 122; sh = sh || 32;
+      var o = { W: width, H: height, elevDeg: elevation, n: bodies.length,
+                labelW: Math.ceil(lw / 2) * 2, labelH: Math.ceil(lh / 2) * 2, selW: Math.ceil(sw / 2) * 2, selH: Math.ceil(sh / 2) * 2 };
+      var key = [o.W, o.H, o.elevDeg, o.n, o.labelW, o.labelH, o.selW, o.selH].join("|");
+      if (key === layoutKey && layout) return;
+      layoutKey = key;
+      layout = solveLayout(o);
+      ringPlane.rotation.x = layout.tilt;
+      rings.forEach(function (line) { line.scale.setScalar(layout.R0 + line.userData.k * layout.dR); });
+      sun.scale.setScalar(layout.sunPx / layout.P0 / 0.78);
+      applyLight();
+    }
+    // Soft falloff (LIGHT_DECAY), calibrated so the selected planet's ring (the inner one) gets
+    // lightE: no clipping on its lit side; the outermost ring still gets about 70% of that
+    function applyLight() {
+      light.intensity = lightE * Math.pow(layout ? layout.R0 : 4, LIGHT_DECAY);
     }
     function resize() {
       width = nav.clientWidth; height = nav.clientHeight;
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(1500000 / Math.max(1, width * height))));
       renderer.setSize(width, height, false);
       camera.aspect = width / Math.max(1, height);
-      // Camera target is offset so the sun projects near the left edge.
+      // Camera target is offset so the sun projects near the left edge (cameraModel() mirrors this).
       var halfWidth = 32 * Math.tan(12 * Math.PI / 180) * camera.aspect;
-      var offset = halfWidth * 0.88;
-      cameraOffset = offset;
-      camera.position.set(offset, Math.sin(el) * 32, Math.cos(el) * 32);
-      camera.lookAt(offset, 0, 0); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+      cameraOffset = halfWidth * 0.88;
+      camera.position.set(cameraOffset, Math.sin(el) * 32, Math.cos(el) * 32);
+      camera.lookAt(cameraOffset, 0, 0); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
       camera.getWorldDirection(forward);
+      relayout();
     }
-    // Every colour in the scene, from the current theme tokens
+    // Every colour in the scene, from the current theme tokens. Models are rebuilt only
+    // when the palette or theme actually changed (setItems + theme() run back to back).
     function theme() {
-      var t = readTokens(nav), dark = document.documentElement.getAttribute("data-theme") === "dark";
+      var t = readTokens(nav);
+      tokens = t; dark = document.documentElement.getAttribute("data-theme") === "dark";
       var bg = hexColour(t.bg), lightEnd = hexColour(t.light);
       renderer.setClearColor(bg); fog.color.set(bg);
       ambient.color.set(lightEnd); light.color.set(lightEnd);
-      ambient.intensity = dark ? 0.48 : 2.1;
-      light.intensity = dark ? 250 : 310;
+      // Dark: a clear lit side, soft terminator, night side held up by a little fill and the rim.
+      // Light: more fill so planets never go muddy against the pale sky.
+      ambient.intensity = dark ? 0.32 : 1.25;
+      lightE = Math.PI * (dark ? 1 : 0.85);
+      applyLight();
+      rimLight.color.set(hexColour(mixColour(t.light, t.accent, 0.8)));
+      rimLight.intensity = dark ? 0.85 : 0.3;
       sunMaterial.color.set(hexColour(t.accent));
       sunMaterial.emissive.set(hexColour(mixColour(t.light, t.accent, 0.6)));
       stars.children.forEach(function (points) { points.material.color.set(hexColour(t.ink)); points.material.opacity = dark ? 0.8 : 0.4; });
-      orbits.forEach(function (line) { line.material.color.set(hexColour(t.ink2)); });
-      var colours = planetColours(t);
-      var soft = mixColour(t.surface, t.accent, 0.85);       // surface end, a breath of accent
-      var hard = mixColour(t.ink, t.accent, 0.8);            // ink end, a breath of accent
-      var rim = hexColour(mixColour(t.ink, t.accent, 0.65)); // rings and moons: always reads on the sky
-      bodies.forEach(function (group) {
-        var mats = group.userData.mats, base = colours[(mats.id - 1) % colours.length];
-        // "pale" is the detail that stands out most on this planet, "dark" the other one
-        var first = contrastOf(soft, base) >= contrastOf(hard, base) ? soft : hard;
-        mats.base.color.set(hexColour(base));
-        mats.pale.color.set(hexColour(first));
-        mats.dark.color.set(hexColour(first === soft ? hard : soft));
-        mats.rim.color.set(rim);
-        if (mats.cap) mats.cap.color.set(lightEnd);
-        if (mats.storm) mats.storm.color.set(hexColour(mixColour(t.ink, t.accent, 0.5)));
-      });
+      colourRings();
       textures.forEach(function (entry) { paintTexture(entry, t); });
-    }
-    function rest(rank) {
-      var lane = lanes[rank % lanes.length];
-      if (bodies.length > lanes.length && rank > 0) {
-        var row = Math.floor((rank - 1) / 2), rows = Math.ceil((bodies.length - 1) / 2);
-        lane = [rank % 2 ? 0.25 : 0.52, 0.12 + row * 0.74 / Math.max(1, rows - 1)];
+      var key = themeKey();
+      if (key !== modelsKey) {
+        modelsKey = key;
+        bodies.forEach(function (body) { detachModel(body); attachModel(body, false); });
       }
-      // Unproject separated screen lanes onto planes at increasing camera depth.
-      // This guarantees distinct, on-screen resting targets for every slot and ?cam.
-      ray.set(lane[0] * 2 - 1, 1 - lane[1] * 2, 0.5).unproject(camera).sub(camera.position).normalize();
-      // Intersect near the common orbital plane, allowing only modest vertical
-      // separation in the default side view. Clamp depth for readable targets.
-      var groundDepth = ray.y < -0.001 ? -camera.position.y / ray.y * ray.dot(forward) : 80;
-      var depth = rank === 0 ? 21 : clamp(groundDepth, 26 + rank * 0.25, 80);
-      var point = camera.position.clone().addScaledVector(ray, depth / ray.dot(forward));
-      return { radius: Math.hypot(point.x, point.z), angle: Math.atan2(point.z, point.x), y: point.y };
+    }
+    // A module model that throws while running is swapped for the built-in one
+    function demote(body, error) {
+      warnModel(body.item.id, "update() threw (" + (error && error.message || error) + ")");
+      detachModel(body);
+      attachModel(body, true);
+    }
+    function setHover(index) {
+      bodies.forEach(function (body, i) { body.hoverTarget = i === index ? 1 : 0; });
+    }
+    function animating() {
+      for (var i = 0; i < bodies.length; i++) if (Math.abs(bodies[i].hoverTarget - bodies[i].hover) > 0.002) return true;
+      return false;
     }
     function draw(position, drift, options) {
-      if (disposed || !bodies.length) return;
+      if (disposed || !bodies.length || !layout) return;
+      var now = performance.now(), dt = lastT ? clamp((now - lastT) / 1000, 0, 0.1) : 0;
+      lastT = now;
+      var still = reduce.matches || !FX;
+      if (!still) clock = (clock + dt) % 3600;
       camera.position.x = cameraOffset + (reduce.matches ? 0 : Math.sin(drift * 0.025) * 0.035);
       camera.lookAt(cameraOffset, 0, 0); camera.updateMatrixWorld(); camera.getWorldDirection(forward);
       var count = bodies.length, baseIndex = Math.floor(position), fraction = position - baseIndex;
-      var unit = 600 / Math.max(300, height);
-      for (var i = 0; i < count; i++) {
-        var rankA = ((i - baseIndex) % count + count) % count;
-        var rankB = ((i - baseIndex - 1) % count + count) % count;
-        var a = rest(rankA), b = rest(rankB), turn = b.angle - a.angle;
-        turn = Math.atan2(Math.sin(turn), Math.cos(turn));
-        var angle = a.angle + turn * fraction, radius = a.radius + (b.radius - a.radius) * fraction;
-        var body = bodies[i];
-        body.position.set(Math.cos(angle) * radius, a.y + (b.y - a.y) * fraction, Math.sin(angle) * radius);
-        var active = Math.max(0, 1 - Math.abs(position - i));
-        // Orbiting groups stay on their plane; details do not spin under reduced motion.
-        // Distant gas/rock worlds are physically larger so every silhouette stays
-        // readable, while the nearer selected world still has the largest disc.
-        body.scale.setScalar(unit * 0.68 * (1 + active * 0.4) * Math.max(1, body.position.distanceTo(camera.position) / 40));
-        if (PLANETS[lastItems[i].id] === 6) body.scale.y *= 0.84;
-        orbits[i].scale.set(radius, 1, radius); orbits[i].position.y = body.position.y;
-        var screen = body.position.clone().project(camera), li = options[i];
-        var viewDepth = -body.position.clone().applyMatrix4(camera.matrixWorldInverse).z;
-        var modelRadius = PLANETS[lastItems[i].id] === 5 ? 1.08 : PLANETS[lastItems[i].id] === 4 ? 0.98 : 0.6;
-        var hitSize = clamp(modelRadius * body.scale.x * height / (viewDepth * Math.tan(12 * Math.PI / 180)), 44, 100);
+      var L = layout, base = L.basePx / L.P0, zMin = Infinity, zMax = -Infinity, i, body;
+      var ease = still ? 1 : 1 - Math.exp(-dt / 0.12);
+      for (i = 0; i < count; i++) {
+        body = bodies[i];
+        // Glide from this slot to the next one along the rings; the planet that wraps from
+        // the far back to the far front travels round behind the sun instead of across the dial
+        var sA = slotOf(((i - baseIndex) % count + count) % count, count);
+        var sB = slotOf(((i - baseIndex - 1) % count + count) % count, count);
+        var aA = angleOf(sA, L), aB = angleOf(sB, L), turn = aB - aA;
+        if (count > 1 && sB !== sA - 1) turn += turn > 0 ? -Math.PI * 2 : Math.PI * 2;
+        var rA = L.R0 + ringOf(sA) * L.dR, rB = L.R0 + ringOf(sB) * L.dR;
+        planePoint(rA + (rB - rA) * fraction, aA + turn * fraction, L.tilt, planeP);
+        body.holder.position.set(planeP.x, planeP.y, planeP.z);
+        var selected = smooth(Math.max(0, 1 - Math.abs(position - i)));
+        body.hover += (body.hoverTarget - body.hover) * ease;
+        if (Math.abs(body.hoverTarget - body.hover) < 0.002) body.hover = body.hoverTarget;
+        body.state.selected = selected;
+        body.size = base * (1 + LAYOUT.activeBoost * selected + LAYOUT.hoverBoost * body.hover);
+        body.holder.scale.setScalar(body.size);
+        if (!still) body.spinner.rotation.y = (body.spinner.rotation.y + body.model.spin * dt) % (Math.PI * 2);
+        body.depthZ = -tmpV.copy(body.holder.position).applyMatrix4(camera.matrixWorldInverse).z;
+        zMin = Math.min(zMin, body.depthZ); zMax = Math.max(zMax, body.depthZ);
+      }
+      var tanHalf = Math.tan(12 * Math.PI / 180);
+      for (i = 0; i < count; i++) {
+        body = bodies[i];
+        var st = body.state;
+        st.hover = body.hover;
+        st.depth = zMax > zMin ? (zMax - body.depthZ) / (zMax - zMin) : 1;   // 1 = nearest the camera
+        st.reducedMotion = still;
+        if (body.model.update) {
+          try { body.model.update.call(body.model.raw, dt, clock, st); } catch (error) { if (body.module) demote(body, error); }
+        }
+        // The real <button> follows the planet on screen
+        var screen = tmpV.copy(body.holder.position).project(camera), li = options[i];
+        var hitSize = clamp(body.size * height / (Math.max(0.1, body.depthZ) * tanHalf), 44, 100);
         li.style.setProperty("--hit-size", hitSize.toFixed(1) + "px");
         li.style.transform = "translate3d(" + ((screen.x + 1) * width / 2).toFixed(2) + "px," + ((1 - screen.y) * height / 2).toFixed(2) + "px,0)";
         li.style.zIndex = String(Math.round(1000 - screen.z * 100));
         li.style.pointerEvents = "";
-        li.style.setProperty("--near", active.toFixed(3));
+        li.style.setProperty("--near", st.selected.toFixed(3));
         li.style.setProperty("--label-o", "1");
         li.style.setProperty("--fade", "1");
         li.querySelector("button").tabIndex = 0;
@@ -409,14 +805,17 @@
     function dispose() {
       if (disposed) return; disposed = true;
       canvas.removeEventListener("webglcontextlost", lost);
+      clearBodies();
+      ringResources.forEach(function (resource) { resource.dispose(); }); ringResources = []; rings = [];
       resources.forEach(function (resource) { resource.dispose(); }); resources.clear();
-      modelResources.clear(); scene.clear();
+      scene.clear();
       renderer.dispose();
       renderer.forceContextLoss();
       canvas.remove();
     }
     resize(); theme();
-    return { setItems: setItems, resize: resize, theme: theme, draw: draw, dispose: dispose };
+    return { setItems: setItems, resize: resize, theme: theme, draw: draw, dispose: dispose,
+             hover: setHover, animating: animating };
     } catch (error) { if (cleanup) cleanup(); throw error; }
   }
 
@@ -432,7 +831,7 @@
   }
 
   function create(nav, opts) {
-    var solar = null, three = null, alive = true, failed3D = false;
+    var solar = null, three = null, modelMap = null, alive = true, failed3D = false;
     var removers = [], observers = [];
     function listen(element, type, fn, options) {
       element.addEventListener(type, fn, options);
@@ -451,11 +850,14 @@
       if (paused() || failed3D || narrow.matches || window.innerHeight <= 540 || solar) return;
       if (!three) {
         if (!threeLoad) threeLoad = import(THREE_URL);
-        threeLoad.then(function (module) { if (alive) { three = module; load3D(); } }, function () { if (alive) fallback(); });
+        // Planet modules load after Three.js; loadModels() never rejects (missing files are skipped)
+        threeLoad.then(function (module) {
+          return loadModels().then(function (map) { if (alive) { three = module; modelMap = map; load3D(); } });
+        }, function () { if (alive) fallback(); });
         return;
       }
       try {
-        solar = createSolarScene(three, nav, fallback);
+        solar = createSolarScene(three, nav, fallback, modelMap || {});
         solar.setItems(items); solar.theme();
         nav.classList.add("wheel--3d");
         solar.resize(); solar.draw(pos, drift, opts_);
@@ -618,7 +1020,7 @@
       paintedTheme = theme;
       starKey = "";
       paintStars();
-      if (solar) solar.theme();
+      if (solar) { try { solar.theme(); } catch (error) { fallback(); } }
       draw();
     }
     // Synchronous: theme.js fires this inside its snapshot update callback.
@@ -704,8 +1106,11 @@
           settle();
         }
       }
-      var ambient = tickAmbience(now, moving);
-      if (!ambient && !(free || Math.abs(target - pos) >= 0.0015 || Math.abs(vel) >= 0.01)) {
+      // Hover / select easing of the 3D planets runs at full rate until it settles
+      var easing = !!(use3D() && solar.animating());
+      if (easing && !moving) draw();
+      var ambient = tickAmbience(now, moving || easing);
+      if (!ambient && !easing && !(free || Math.abs(target - pos) >= 0.0015 || Math.abs(vel) >= 0.01)) {
         last = 0;
         return;
       }
@@ -717,7 +1122,7 @@
     var cometAt = 0, cometRun = null;
     function tickAmbience(now, alreadyDrawn) {
       if (!ambienceOn()) return false;
-      if (lastAmb && now - lastAmb < 1000 / (use3D() ? 12 : T.ambientFps) - 2) return true;
+      if (lastAmb && now - lastAmb < 1000 / (use3D() ? T.sceneFps : T.ambientFps) - 2) return true;
       var dtA = lastAmb ? Math.min(0.1, (now - lastAmb) / 1000) : 0;
       lastAmb = now;
       drift = (drift + dtA) % 3600;
@@ -913,6 +1318,14 @@
       if (option && (e.detail === 0 || !suppressClick)) pickNow(Number(option.dataset.index), "wheel");
     });
 
+    // ---- Hover: the 3D planet under the pointer eases up in size ----
+    function hoverAt(el) {
+      var opt = el && el.closest && el.closest(".wheel__opt");
+      if (solar) { solar.hover(opt ? Number(opt.dataset.index) : -1); kick(); }
+    }
+    listen(list, "pointerover", function (e) { hoverAt(e.target); });
+    listen(list, "pointerout", function (e) { hoverAt(e.relatedTarget); });
+
     // ---- Mouse wheel: only while the pointer is over the dial ----
     var wheelTimer = 0, reducedTravel = 0, suppressClick = false;
     listen(nav, "wheel", function (e) {
@@ -1000,6 +1413,8 @@
     setItems(opts.items || []);
     setPaused();                           // sets the initial class and starts the ambience loop
     load3D();
+    // Label widths change when the web fonts arrive: lay the 3D system out again (cached if unchanged)
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { relayout(); });
 
     return {
       setItems: setItems,
