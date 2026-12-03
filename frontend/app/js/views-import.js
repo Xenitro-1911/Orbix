@@ -410,6 +410,8 @@
         warnings.push(['amount', `Amount: ${amountField.message}`]);
       }
       if (checks.duplicate_invoice) warnings.push(['duplicate', 'A duplicate invoice was detected. Check your invoices before continuing. The server will refuse a duplicate even after acknowledgement.']);
+      // Scanned pages were read by OCR: one blocking tick for the whole invoice (not reset by edits)
+      if (result?.ocr === true) warnings.push(['ocr', 'This invoice was read by OCR, which can misread letters and digits.', 'I have checked every field against the PDF']);
       return warnings;
     }
     function updateWarnings() {
@@ -417,7 +419,7 @@
       const box = root.querySelector('[data-warnings]');
       if (!box) return;
       const warnings = warningList();
-      box.innerHTML = warnings.map(([key, text]) => `<label class="oxi-warning"><strong>Check before confirming</strong><span>${esc(text)}</span><span class="oxi-check"><input type="checkbox" data-ack="${key}" ${acknowledged[key] ? 'checked' : ''}>I have checked this warning</span></label>`).join('');
+      box.innerHTML = warnings.map(([key, text, tick]) => `<label class="oxi-warning"><strong>Check before confirming</strong><span>${esc(text)}</span><span class="oxi-check"><input type="checkbox" data-ack="${key}" ${acknowledged[key] ? 'checked' : ''}>${esc(tick || 'I have checked this warning')}</span></label>`).join('');
       const confirm = root.querySelector('[data-action="confirm"]');
       if (confirm) confirm.disabled = busy || warnings.some(([key]) => !acknowledged[key]);
     }

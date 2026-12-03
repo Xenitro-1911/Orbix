@@ -239,10 +239,12 @@ def _words_tesseract(st: dict, img) -> list[dict]:
             img.save(path, format="PNG", dpi=(300, 300))
         except Exception:
             raise OcrError("Could not prepare the page image") from None
+        def real(rs):                   # word rows with text (TSV also has empty level-5 rows)
+            return sum(1 for r in rs if r["text"].strip())
         rows = _tesseract_run(st, path, 6)
-        if len([r for r in rows if r["text"].strip()]) < MIN_WORDS_BEFORE_RETRY:
+        if real(rows) < MIN_WORDS_BEFORE_RETRY:
             alt = _tesseract_run(st, path, 4)
-            if len(alt) > len(rows):
+            if real(alt) > real(rows):
                 rows = alt
     return rows
 

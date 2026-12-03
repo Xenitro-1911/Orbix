@@ -9,7 +9,11 @@ Pipeline
                           PNG previews at ~110 dpi; 422 if there is no text layer.
                           A glued label+value word ('nr.10030746') is split in two at
                           its exact character boundary (split_word); ids stay the
-                          running index
+                          running index. A page without a text layer is OCR'd when
+                          the optional app.ocr finds an engine (300 dpi render, 60 s
+                          budget per request, inside the same lock); the words get
+                          the same splitting and ids, plus "conf". Without an engine
+                          (or when OCR fails) the page stays empty, as before.
   run_template(doc, tf)   for each template field: find the anchor label,
                           take the value to its right / on the line below,
                           else fall back to the saved bbox; then parse
@@ -21,6 +25,7 @@ import base64
 import io
 import re
 import threading
+import time
 import unicodedata
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -34,6 +39,12 @@ BELOW_MAX = 3.2                  # line heights: how far below a label a value m
 BBOX_PAD = 3.0                   # pt around a saved fallback region
 FIELDS = ("invoice_no", "issue_date", "due_date", "amount", "reg_number", "iban")
 NO_TEXT = "This PDF has no text layer (scanned or image-only). Please enter the invoice manually."
+OCR_SLOW = "This scanned invoice took too long to read. Please enter the invoice manually."
+OCR_DPI = 300                    # pages without a text layer are rendered at this resolution for OCR
+OCR_MAX_PX = 4000                # ... with the longest side capped here
+OCR_BUDGET_S = 60.0              # total OCR time per extract request
+LOW_CONF = 60.0                  # an OCR word below this confidence makes its field ask for a check
+LOW_CONF_MSG = "Low OCR confidence, please check it."
 
 
 # PDFium (used by pdfplumber for previews) is not documented as thread-safe:
@@ -141,14 +152,66 @@ def _open_pdf(data: bytes):
     return pdf
 
 
+def _ocr_module():
+    """app.ocr, or None when it cannot even be imported (OCR is optional)."""
+    try:
+        from app import ocr
+        return ocr
+    except Exception:
+        return None
+
+
+def _ocr_ready(ocr) -> bool:
+    try:
+        return bool(ocr.available())
+    except Exception:
+        return False
+
+
+def _ocr_meta(ocr):
+    """(engine name, engine warnings); never raises."""
+    try:
+        name = ocr.engine_name()
+    except Exception:
+        name = None
+    try:
+        warns = [str(w) for w in ocr.warnings()]
+    except Exception:
+        warns = []
+    return name, warns
+
+
+def _ocr_page(page, width, height, ocr, started):
+    """OCR words of one page without a text layer (PDF points, top-left origin), or raise
+    ocr.OcrError. The page is rendered with the preview renderer at OCR_DPI, longest side
+    capped at OCR_MAX_PX; scale = image pixels per PDF point on both axes."""
+    if time.monotonic() - started > OCR_BUDGET_S:
+        raise ExtractError(422, OCR_SLOW)
+    longest_in = max(width, height) / 72.0
+    resolution = min(float(OCR_DPI), OCR_MAX_PX / longest_in) if longest_in else float(OCR_DPI)
+    image = page.to_image(resolution=resolution).original.convert("RGB")
+    if max(image.size) > OCR_MAX_PX:                    # rounding safety, as in render_page
+        image.thumbnail((OCR_MAX_PX, OCR_MAX_PX))
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    scale = image.width / width if width else 0.0
+    found = ocr.ocr_words(buf.getvalue(), scale, width, height)
+    if time.monotonic() - started > OCR_BUDGET_S:
+        raise ExtractError(422, OCR_SLOW)
+    return found
+
+
 def _read_pdf(data: bytes, images: bool = True) -> dict:
     pdf = _open_pdf(data)
     pages, words = [], []
+    ocr, ocr_state = None, {"used": False, "started": None, "warnings": []}
     try:
         with pdf:
             for number, page in enumerate(pdf.pages, start=1):
                 ox, oy = float(page.bbox[0]), float(page.bbox[1])
                 width, height = float(page.width), float(page.height)
+                source = "text"
+                first = len(words)
                 for w in page.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False,
                                             return_chars=True):
                     text = w["text"].strip()
@@ -164,9 +227,33 @@ def _read_pdf(data: bytes, images: bool = True) -> dict:
                     for piece in split_word(word, _char_edges(w, text, ox)):
                         piece["i"] = len(words)
                         words.append(piece)
+                if len(words) == first:
+                    # No text layer on this page: OCR it when an engine is installed. Without one,
+                    # or when OCR fails, the page stays empty exactly as before (and a PDF with
+                    # no words at all gets the NO_TEXT refusal below). Never logs invoice text.
+                    if ocr is None:
+                        ocr = _ocr_module() or False
+                    if ocr and _ocr_ready(ocr):
+                        if ocr_state["started"] is None:
+                            ocr_state["started"] = time.monotonic()
+                        try:
+                            found = _ocr_page(page, width, height, ocr, ocr_state["started"])
+                        except ExtractError:
+                            raise                    # over the OCR time budget
+                        except Exception:            # OcrError, or anything else from the optional module
+                            found = None
+                            ocr_state["warnings"].append(f"Page {number} could not be read by OCR.")
+                        if found is not None:
+                            source = "ocr"
+                            ocr_state["used"] = ocr_state["used"] or bool(found)
+                            # same splitting and the same id scheme as text-layer words
+                            for piece in split_glued_words([dict(w, page=number) for w in found]):
+                                piece["i"] = len(words)
+                                piece["page"] = number
+                                words.append(piece)
                 if not images:
                     pages.append({"page": number, "width": _round(width), "height": _round(height),
-                                  "scale": None, "image": None})
+                                  "scale": None, "image": None, "source": source})
                     continue
                 dpi = PREVIEW_DPI
                 longest = max(width, height) / 72.0
@@ -179,6 +266,7 @@ def _read_pdf(data: bytes, images: bool = True) -> dict:
                     "page": number, "width": _round(width), "height": _round(height),
                     "scale": round(image.width / width, 4) if width else 0,
                     "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"),
+                    "source": source,
                 })
     except ExtractError:
         raise
@@ -186,7 +274,16 @@ def _read_pdf(data: bytes, images: bool = True) -> dict:
         raise ExtractError(422, "This file could not be read as a PDF.")
     if not words:
         raise ExtractError(422, NO_TEXT)
-    return {"pages": pages, "words": words}
+    doc = {"pages": pages, "words": words}
+    if ocr_state["used"]:
+        engine, warns = _ocr_meta(ocr)
+        doc["ocr"] = True
+        doc["ocr_engine"] = engine
+        doc["ocr_warnings"] = warns + ocr_state["warnings"]
+    else:
+        for p in pages:                 # "source" is reported only when OCR was used
+            p.pop("source", None)
+    return doc
 
 
 # ======================================================================
@@ -880,6 +977,12 @@ def run_template(doc: dict, template_fields: list) -> dict:
     for tf in template_fields:
         if tf["field_name"] in PARSERS:
             fields[tf["field_name"]] = run_field(lines_by_page, tf)
+    # OCR words carry a confidence: a field built from an uncertain word asks for a check
+    conf = {w["i"]: w["conf"] for w in doc["words"] if isinstance(w.get("conf"), (int, float))}
+    if conf:
+        for f in fields.values():
+            if any(conf.get(i, 100.0) < LOW_CONF for i in f["word_ids"]) and LOW_CONF_MSG not in f["message"]:
+                f["message"] = _join_messages(f["message"], LOW_CONF_MSG)
     return fields
 
 

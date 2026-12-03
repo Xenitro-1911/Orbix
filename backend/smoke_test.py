@@ -23,6 +23,9 @@ company (owned by the demo user) with some rows in it, then checks:
   amounts / e-mail stay whole, a template taught on the glued file reads the
   spaced twin and the reverse, saved labels match however they are split,
   and value cleaning removes 'nr.' with an informational message.
+  Scanned pages through OCR with a FAKE engine (no OCR engine needed): ocr keys,
+  ids, splitting, templates both ways, low-confidence message, mixed PDFs, engine
+  failure, the time budget and ocr.py's TSV / language / pixel-to-point code.
   (Needs pdfplumber and reportlab; the PDFs are written to a temp folder.)
 """
 import atexit
@@ -187,6 +190,221 @@ def engine_checks(record):
         ws = [{"i": 0, "page": 1, "text": text, "x0": 0.0, "y0": 0.0, "x1": 50.0, "y1": 9.0}]
         cleaned, msg = X.clean_value_words(name, ws)
         record(cleaned[0]["text"] == text and not msg, f"'{text}' is not cleaned", msg)
+
+    ocr_checks(record, X, gen)
+
+
+def ocr_checks(record, X, gen):
+    """Scanned pages through OCR, with a FAKE engine (no Tesseract/RapidOCR needed): the fake
+    returns the original PDF's words (glued, unsplit) mapped through the render scale."""
+    import io
+    import subprocess
+    import tempfile
+    import pdfplumber
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from app import ocr
+
+    def scan_page(c, pdf_path):
+        """Draw page 1 of pdf_path as a picture only (no text layer)."""
+        with pdfplumber.open(str(pdf_path)) as pdf:
+            img = pdf.pages[0].to_image(resolution=150).original.convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+        c.drawImage(ImageReader(buf), 0, 0, width=A4[0], height=A4[1])
+        c.showPage()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        glued_pdf = tmp / "glued.pdf"
+        gen.glued_invoice(glued_pdf)
+        with pdfplumber.open(str(glued_pdf)) as pdf:
+            raw = pdf.pages[0].extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False)
+        scan_pdf, mixed_pdf = tmp / "scan.pdf", tmp / "mixed.pdf"
+        c = canvas.Canvas(str(scan_pdf), pagesize=A4)
+        scan_page(c, glued_pdf)
+        c.save()
+        c = canvas.Canvas(str(mixed_pdf), pagesize=A4)          # page 1 text, page 2 scanned
+        c.setFont("Helvetica", 11)
+        c.drawString(60, A4[1] - 80, "Kaaskiri")
+        c.drawString(60, A4[1] - 98, "Arve on lisatud järgmisel lehel.")
+        c.showPage()
+        scan_page(c, glued_pdf)
+        c.save()
+        text_doc = X.read_pdf(glued_pdf.read_bytes(), images=False)
+        scan_bytes, mixed_bytes = scan_pdf.read_bytes(), mixed_pdf.read_bytes()
+
+    low = "nr." + gen.GLUED["reg_number"]                        # this word comes back uncertain
+    calls = []
+
+    def fake_words(png, scale, page_w, page_h):
+        from PIL import Image
+        w_px, h_px = Image.open(io.BytesIO(png)).size
+        calls.append((round(scale, 4), round(w_px / page_w, 4), max(w_px, h_px)))
+        out = []
+        for r in raw:                                            # points -> render pixels -> points
+            px = [r["x0"] * scale, r["top"] * scale, r["x1"] * scale, r["bottom"] * scale]
+            out.append({"text": r["text"], "x0": round(px[0] / scale, 2), "y0": round(px[1] / scale, 2),
+                        "x1": round(px[2] / scale, 2), "y1": round(px[3] / scale, 2),
+                        "conf": 50.0 if r["text"] == low else 95.0})
+        return out
+
+    saved = (ocr.available, ocr.ocr_words, ocr.engine_name, ocr.warnings, X.OCR_BUDGET_S)
+
+    def restore():
+        ocr.available, ocr.ocr_words, ocr.engine_name, ocr.warnings, X.OCR_BUDGET_S = saved
+
+    def read(data):
+        try:
+            return X.read_pdf(data, images=False), None
+        except X.ExtractError as exc:
+            return None, exc
+
+    try:
+        # 1) No engine: today's refusal, word for word
+        ocr.available = lambda: False
+        doc, err = read(scan_bytes)
+        record(doc is None and err.status == 422 and err.message == X.NO_TEXT,
+               "no OCR engine: scanned PDF gets the unchanged friendly refusal", str(err and err.message))
+        doc, err = read(mixed_bytes)
+        record(doc is not None and "ocr" not in doc and all("source" not in p for p in doc["pages"])
+               and {w["page"] for w in doc["words"]} == {1},
+               "no OCR engine: mixed PDF reads its text page as before, no OCR keys", str(err and err.message))
+
+        # 2) Fake engine on the scanned invoice
+        ocr.available = lambda: True
+        ocr.ocr_words = fake_words
+        ocr.engine_name = lambda: "fake"
+        ocr.warnings = lambda: ["fake engine"]
+        doc, err = read(scan_bytes)
+        record(doc is not None and doc.get("ocr") is True and doc.get("ocr_engine") == "fake"
+               and doc.get("ocr_warnings") == ["fake engine"] and doc["pages"][0].get("source") == "ocr",
+               "scanned PDF with an engine: ocr true, engine, warnings, page source 'ocr'",
+               str(err and err.message) if err else str({k: doc.get(k) for k in ("ocr", "ocr_engine")}))
+        if doc:
+            ws = doc["words"]
+            record([w["i"] for w in ws] == list(range(len(ws))), "OCR word ids are consecutive from 0", "")
+            joined = [w["text"] for w in ws]
+            record("".join(joined) == "".join(r["text"] for r in raw),
+                   "OCR words keep the engine's reading order", "")
+            k = next((n for n in range(len(ws) - 1) if ws[n]["text"] == "nr." and ws[n + 1]["text"] == gen.GLUED["reg_number"]), None)
+            record(k is not None and ws[k]["x1"] == ws[k + 1]["x0"] and ws[k]["conf"] == ws[k + 1]["conf"] == 50.0,
+                   "glued OCR word split into touching pieces that keep their conf", str(ws[k:k + 2] if k else None))
+            record(all(isinstance(w.get("conf"), float) for w in ws), "every OCR word carries conf", "")
+            sc, ratio, longest = calls[-1]
+            record(abs(sc - 300 / 72) < 0.01 and abs(sc - ratio) < 0.01 and longest <= X.OCR_MAX_PX,
+                   "page rendered at ~300 dpi (scale = dpi/72 = image px per point), longest side <= 4000",
+                   str(calls[-1]))
+
+            # 3) A template taught on the text-layer file reads the scanned one, and the reverse
+            def ids_after(d, label_words, count):
+                w2 = d["words"]
+                for n in range(len(w2)):
+                    if [w["text"] for w in w2[n:n + len(label_words)]] == label_words:
+                        return [w["i"] for w in w2[n + len(label_words):] if abs(w["y0"] - w2[n]["y0"]) < 3][:count]
+                return []
+            sel = lambda d: {"reg_number": {"word_ids": ids_after(d, ["Reg", "nr."], 1)},
+                             "iban": {"word_ids": ids_after(d, ["IBAN:"], 1)},
+                             "invoice_no": {"word_ids": ids_after(d, ["Arve", "nr."], 1)},
+                             "amount": {"word_ids": ids_after(d, ["Kokku:"], 1)}}
+            want = {"reg_number": gen.GLUED["reg_number"], "iban": gen.GLUED["iban"],
+                    "invoice_no": gen.GLUED["invoice_no"], "amount": gen.GLUED["amount"][1]}
+            for taught, src, dst in (("text", text_doc, doc), ("OCR", doc, text_doc)):
+                try:
+                    got = X.run_template(dst, X.derive_template(src, sel(src)))
+                except X.ExtractError as exc:
+                    record(False, f"template taught on the {taught} file", exc.message)
+                    continue
+                for name, value in want.items():
+                    f = got[name]
+                    expect_low = dst is doc and name == "reg_number"
+                    record(f["status"] == "ok" and f["value"] == value
+                           and (X.LOW_CONF_MSG in f["message"]) == expect_low,
+                           f"taught on {taught}: {name} = {value}"
+                           + (" with the low-confidence message" if expect_low else ", no low-confidence message"),
+                           str(f)[:200])
+
+        # 4) Mixed PDF: page 1 text layer, page 2 OCR, ids running across pages
+        doc, err = read(mixed_bytes)
+        if doc is None:
+            record(False, "mixed text+scan PDF", err.message)
+        else:
+            ws = doc["words"]
+            pages = [w["page"] for w in ws]
+            record([p.get("source") for p in doc["pages"]] == ["text", "ocr"] and doc.get("ocr") is True,
+                   "mixed PDF: page sources text, ocr", str([p.get("source") for p in doc["pages"]]))
+            record([w["i"] for w in ws] == list(range(len(ws))) and pages == sorted(pages) and set(pages) == {1, 2}
+                   and all("conf" not in w for w in ws if w["page"] == 1) and all("conf" in w for w in ws if w["page"] == 2),
+                   "mixed PDF: ids consecutive across pages, page 1 words before page 2, conf only on OCR words", "")
+            got = X.run_template(doc, X.derive_template(text_doc, sel(text_doc)))
+            record(all(got[n]["status"] == "ok" and got[n]["value"] == v and got[n]["page"] == 2 for n, v in want.items()),
+                   "mixed PDF: the template finds every field on the scanned page 2", str({n: got[n]["value"] for n in want}))
+
+        # 5) Engine failure: the page stays unread, exactly as without an engine
+        def broken(*args):
+            raise ocr.OcrError("OCR failed")
+        ocr.ocr_words = broken
+        doc, err = read(scan_bytes)
+        record(doc is None and err.message == X.NO_TEXT, "OcrError on a scan-only PDF: the unchanged refusal",
+               str(err and err.message))
+        doc, err = read(mixed_bytes)
+        record(doc is not None and "ocr" not in doc and {w["page"] for w in doc["words"]} == {1},
+               "OcrError on the mixed PDF: text page read, no OCR keys", str(err and err.message))
+
+        # 6) Time budget
+        ocr.ocr_words = fake_words
+        X.OCR_BUDGET_S = -1.0
+        doc, err = read(scan_bytes)
+        record(doc is None and err.status == 422 and err.message == X.OCR_SLOW,
+               "over the OCR time budget: 'This scanned invoice took too long to read'", str(err and err.message))
+    finally:
+        restore()
+
+    # 7) ocr.py internals without an engine: TSV parsing, --list-langs, pixel -> point mapping
+    tsv = ("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+           "1\t1\t0\t0\t0\t0\t0\t0\t2480\t3508\t-1\t\n"
+           "4\t1\t1\t1\t1\t0\t100\t200\t600\t40\t-1\t\n"
+           "5\t1\t1\t1\t1\t1\t100\t200\t120\t40\t96.5\tArve\n"
+           "5\t1\t1\t1\t1\t2\t240\t200\t300\t40\t91\tnr.2024001\n")
+    rows = ocr._parse_tsv(tsv)
+    record([r["text"] for r in rows] == ["Arve", "nr.2024001"] and rows[1]["px"] == (240.0, 200.0, 540.0, 240.0)
+           and rows[0]["conf"] == 96.5, "ocr: TSV word rows (level 5) with pixel boxes and conf", str(rows))
+    saved_run = ocr._run
+    try:
+        listing = b'List of available languages in "C:\\Program Files\\Tesseract-OCR/tessdata/" (3):\neng\nest\nosd\n'
+        ocr._run = lambda args, timeout: subprocess.CompletedProcess(args, 0, listing, b"")
+        st = ocr._probe_tesseract("tesseract")
+        record(bool(st) and st["lang"] == "est+eng" and not st["warnings"], "ocr: --list-langs header skipped, est+eng chosen", str(st))
+        ocr._run = lambda args, timeout: subprocess.CompletedProcess(args, 0, b"List of available languages (2):\neng\nosd\n", b"")
+        st = ocr._probe_tesseract("tesseract")
+        record(bool(st) and st["lang"] == "eng" and bool(st["warnings"]), "ocr: without Estonian data, eng with a warning", str(st))
+    finally:
+        ocr._run = saved_run
+    saved_detect, saved_tess = ocr._detect, ocr._words_tesseract
+    try:
+        from PIL import Image
+        page_w, page_h, scale = 595.28, 841.89, 150 / 72        # a 150 dpi render: upscaled to 300 dpi inside
+        img = Image.new("RGB", (round(page_w * scale), round(page_h * scale)), "white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        seen = {}
+
+        def tess(st, im):                                        # a word box at 10%..30% x, 20%..22% y
+            seen["size"] = im.size
+            W, H = im.size
+            return [{"text": "Arve", "px": (0.1 * W, 0.2 * H, 0.3 * W, 0.22 * H), "conf": 88.0},
+                    {"text": "faint", "px": (0.5 * W, 0.5 * H, 0.6 * W, 0.52 * H), "conf": 12.0}]
+        ocr._detect = lambda: {"engine": "tesseract", "exe": "x", "lang": "eng", "warnings": []}
+        ocr._words_tesseract = tess
+        words = ocr.ocr_words(buf.getvalue(), scale, page_w, page_h)
+        w0 = words[0] if words else {}
+        record(len(words) == 1 and abs(w0["x0"] - 0.1 * page_w) < 0.5 and abs(w0["x1"] - 0.3 * page_w) < 0.5
+               and abs(w0["y0"] - 0.2 * page_h) < 0.5 and w0["conf"] == 88.0 and max(seen["size"]) > max(img.size),
+               "ocr: pixel boxes map back to points (points = pixels / scale), low-conf words dropped", str(words))
+    finally:
+        ocr._detect, ocr._words_tesseract = saved_detect, saved_tess
 
 
 if "--engine" in sys.argv:

@@ -160,7 +160,8 @@ def _extract(company_id, user, supplier_id, file_name, data):
         template, tfields = _active_template(cursor, supplier_id)
         locations = _active_locations_with_keywords(cursor, company_id)
     try:
-        # in memory; raises for scans, >5 pages, broken files. No images: see /imports/render
+        # in memory; raises for >5 pages, broken files, and scans when no OCR engine is
+        # installed (pages without a text layer are OCR'd when one is). No images: see /imports/render
         doc = extract.read_pdf(data, images=False)
     except extract.ExtractError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
@@ -178,8 +179,12 @@ def _extract(company_id, user, supplier_id, file_name, data):
                                        extract.clean_iban(supplier["iban"]) if supplier["iban"] else None),
         "duplicate_invoice": False,
     }
-    stored = {"pages": [{k: p[k] for k in ("page", "width", "height", "scale")} for p in doc["pages"]],
+    stored = {"pages": [{k: p[k] for k in ("page", "width", "height", "scale", "source") if k in p}
+                        for p in doc["pages"]],
               "words": doc["words"], "fields": fields}
+    # OCR keys only when OCR read at least one page (templates taught later use these words)
+    ocr_keys = {k: doc[k] for k in ("ocr", "ocr_engine", "ocr_warnings") if k in doc}
+    stored.update(ocr_keys)
     with get_conn() as conn:
         cursor = conn.cursor()
         if ok("invoice_no"):
@@ -196,7 +201,8 @@ def _extract(company_id, user, supplier_id, file_name, data):
 
     pages = []
     for p in doc["pages"]:
-        pages.append({**p, "words": [{k: w[k] for k in ("i", "text", "x0", "y0", "x1", "y1")}
+        # OCR words also carry their confidence ("conf", 0..100); text-layer words do not
+        pages.append({**p, "words": [{k: w[k] for k in ("i", "text", "x0", "y0", "x1", "y1", "conf") if k in w}
                                      for w in doc["words"] if w["page"] == p["page"]]})
     return {
         "import_id": import_id,
@@ -206,6 +212,7 @@ def _extract(company_id, user, supplier_id, file_name, data):
         "fields": fields,
         "checks": checks,
         "location_suggestion": extract.suggest_location(doc["words"], locations),
+        **ocr_keys,
     }
 
 
