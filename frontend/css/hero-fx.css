@@ -14,7 +14,22 @@
   --fx-progress-h: 2px;        /* scroll progress line */
 }
 
-/* ---------- Static field: always behind the hero, replaced by WebGL when it runs ---------- */
+/* ---------- Static field: always behind the hero, replaced by WebGL when it runs ----------
+   Also what ?fx=off and reduced motion show (the script does not run then): still accent
+   contour rings, every 5th one an index ring. CSS cannot see where the text is, so instead
+   of a mask the rings stay faint enough that text keeps 4.5:1 (AA cap: light 38%, dark 33%
+   accent). Wide layout: ring + index + faint glow behind the copy <= 31% / 27% (the glow
+   core sits behind the glass panel). Stacked layout: the copy can sit inside the glow
+   core, so the rings are fainter there: ring + index + full glow <= 31% / 31%. */
+:root,
+[data-theme="light"] { --fx-static-ring: 14%; --fx-static-index: 18%; }
+[data-theme="dark"]  { --fx-static-ring: 12%; --fx-static-index: 15%; }
+@media (max-width: 59.99em) {
+  :root,
+  [data-theme="light"] { --fx-static-ring: 8%; --fx-static-index: 11%; }
+  [data-theme="dark"]  { --fx-static-ring: 5%; --fx-static-index: 7%; }
+}
+:root { --fx-static-gap: max(40px, 7.2vh); }   /* ring spacing (the shader draws ~14 per hero height) */
 #hero::before {
   content: "";
   position: absolute;
@@ -23,6 +38,10 @@
   pointer-events: none;
   background:
     /* taste-skill-ignore: the brief asks for a static CSS gradient fallback to the shader */
+    repeating-radial-gradient(circle at 76% 50%, transparent 0 calc(var(--fx-static-gap) * 5 - 2.5px), /* taste-skill-ignore: index contour rings */
+      color-mix(in srgb, var(--accent) var(--fx-static-index), transparent) calc(var(--fx-static-gap) * 5 - 2.5px) calc(var(--fx-static-gap) * 5)),
+    repeating-radial-gradient(circle at 76% 50%, transparent 0 calc(var(--fx-static-gap) - 1.25px), /* taste-skill-ignore: contour rings */
+      color-mix(in srgb, var(--accent) var(--fx-static-ring), transparent) calc(var(--fx-static-gap) - 1.25px) var(--fx-static-gap)),
     radial-gradient(42rem 32rem at 80% 46%, color-mix(in srgb, var(--accent) calc(var(--fx-glow) * 100%), transparent), transparent 70%), /* taste-skill-ignore */
     radial-gradient(30rem 24rem at 12% 8%, color-mix(in srgb, var(--ink-2) 7%, transparent), transparent 72%); /* taste-skill-ignore */
   transition: opacity 900ms var(--ease-out);   /* cross-fades into the WebGL field */
