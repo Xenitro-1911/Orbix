@@ -92,7 +92,12 @@
 
   var CAMERA_ELEVATION_DEG = 14;
   var LIGHT_DECAY = 0.35;               // sun light falloff exponent: soft, so outer planets stay lit
-  var THREE_URL = new URL("../vendor/three.module.js", document.currentScript.src).href;
+  // Exactly the URL of <link rel="modulepreload"> in app/index.html, so the preloaded module is reused
+  var THREE_URL = new URL("/app/vendor/three.module.js", location.href).href;
+  // ?wheel=2d forces the 2D fallback (Three.js is never imported); ?wheel=3d is the default
+  var WHEEL_MODE = "3d";
+  try { if (new URLSearchParams(location.search).get("wheel") === "2d") WHEEL_MODE = "2d"; } catch (e) { /* default */ }
+  var SAFETY_MS = 4000;                 // no 3D frame by then: the 2D renderer takes over
   var threeLoad;
 
   /* ---------- Token colours for the 3D scene ----------
@@ -332,12 +337,62 @@
     return best;
   }
   // LAYOUT-SOLVER-END
+
+  // Camera elevation, with the ?cam=<degrees> override
+  function cameraElevation() {
+    var elevation = CAMERA_ELEVATION_DEG;
+    try {
+      var camParam = new URLSearchParams(location.search).get("cam");
+      if (camParam !== null && camParam.trim() && isFinite(Number(camParam))) elevation = clamp(Number(camParam), 5, 90);
+    } catch (e) { /* default */ }
+    return elevation;
+  }
+  // Where planet i is drawn for a (fractional) wheel position, shared by the scene and the
+  // pending layout: it glides from its slot to the next along the rings; the planet that
+  // wraps from the far back to the far front travels round behind the sun instead
+  function orbitPoint(i, position, count, L, out) {
+    var baseIndex = Math.floor(position), fraction = position - baseIndex;
+    var sA = slotOf(((i - baseIndex) % count + count) % count, count);
+    var sB = slotOf(((i - baseIndex - 1) % count + count) % count, count);
+    var aA = angleOf(sA, L), aB = angleOf(sB, L), turn = aB - aA;
+    if (count > 1 && sB !== sA - 1) turn += turn > 0 ? -Math.PI * 2 : Math.PI * 2;
+    var rA = L.R0 + ringOf(sA) * L.dR, rB = L.R0 + ringOf(sB) * L.dR;
+    return planePoint(rA + (rB - rA) * fraction, aA + turn * fraction, L.tilt, out);
+  }
+  // Every label measured both ways (plain and selected pill) on a hidden probe, so the layout
+  // holds whichever view is selected, without touching the real buttons
+  function measureLabels(nav, items) {
+    var lw = 0, lh = 0, sw = 0, sh = 0, list = nav.querySelector(".wheel__list");
+    if (list) {
+      var probe = document.createElement("li"), label = document.createElement("span");
+      probe.className = "wheel__opt"; probe.setAttribute("aria-hidden", "true");
+      probe.style.visibility = "hidden"; probe.style.transform = "none";
+      label.className = "wheel__label"; probe.appendChild(label); list.appendChild(probe);
+      items.forEach(function (item) {
+        label.textContent = item.label || item.id || "";
+        probe.classList.remove("is-selected");
+        lw = Math.max(lw, label.offsetWidth); lh = Math.max(lh, label.offsetHeight);
+        probe.classList.add("is-selected");
+        sw = Math.max(sw, label.offsetWidth); sh = Math.max(sh, label.offsetHeight);
+      });
+      list.removeChild(probe);
+    }
+    lw = lw || 104; lh = lh || 26; sw = sw || 122; sh = sh || 32;
+    return { labelW: Math.ceil(lw / 2) * 2, labelH: Math.ceil(lh / 2) * 2, selW: Math.ceil(sw / 2) * 2, selH: Math.ceil(sh / 2) * 2 };
+  }
+  // The scene and the pending layout solve the same inputs: solve once
+  var solved = { key: "", L: null };
+  function solveLayoutCached(W, H, n, sizes) {
+    var o = { W: W, H: H, elevDeg: cameraElevation(), n: n,
+              labelW: sizes.labelW, labelH: sizes.labelH, selW: sizes.selW, selH: sizes.selH };
+    var key = [o.W, o.H, o.elevDeg, o.n, o.labelW, o.labelH, o.selW, o.selH].join("|");
+    if (key !== solved.key || !solved.L) { solved.key = key; solved.L = solveLayout(o); }
+    return { key: key, L: solved.L };
+  }
   // The old renderer below remains live until a complete WebGL frame succeeds.
   // This scene shares its navigation state, spring and input handlers.
   function createSolarScene(THREE, nav, onLost, modelMap) {
-    var elevation = CAMERA_ELEVATION_DEG;
-    var camParam = new URLSearchParams(location.search).get("cam");
-    if (camParam !== null && camParam.trim() && isFinite(Number(camParam))) elevation = clamp(Number(camParam), 5, 90);
+    var elevation = cameraElevation();
     var renderer = new THREE.WebGLRenderer({ alpha: false, antialias: true, powerPreference: "low-power", preserveDrawingBuffer: true });
     var canvas = renderer.domElement;
     canvas.className = "wheel__scene";
@@ -360,7 +415,7 @@
     var width = 1, height = 1, cameraOffset = 0;
     var textures = [];
     var tokens = null, dark = false, modelsKey = "", lightE = Math.PI;
-    var layout = null, layoutKey = "", clock = 0, lastT = 0;
+    var layout = null, layoutKey = "", clock = 0, lastT = 0, frames = 0;
     var cleanup;
     try {
     cleanup = dispose;
@@ -655,30 +710,11 @@
     // ---- Layout: solved from the column size and the label sizes, cached ----
     function relayout() {
       if (!bodies.length || !width || !height) return;
-      // Every label is measured both ways (plain and selected pill) on a hidden probe, so the
-      // layout holds whichever view is selected, without touching the real buttons
-      var lw = 0, lh = 0, sw = 0, sh = 0, list = nav.querySelector(".wheel__list");
-      if (list) {
-        var probe = document.createElement("li"), label = document.createElement("span");
-        probe.className = "wheel__opt"; probe.setAttribute("aria-hidden", "true");
-        probe.style.visibility = "hidden"; probe.style.transform = "none";
-        label.className = "wheel__label"; probe.appendChild(label); list.appendChild(probe);
-        bodies.forEach(function (body) {
-          label.textContent = body.item.label || body.item.id || "";
-          probe.classList.remove("is-selected");
-          lw = Math.max(lw, label.offsetWidth); lh = Math.max(lh, label.offsetHeight);
-          probe.classList.add("is-selected");
-          sw = Math.max(sw, label.offsetWidth); sh = Math.max(sh, label.offsetHeight);
-        });
-        list.removeChild(probe);
-      }
-      lw = lw || 104; lh = lh || 26; sw = sw || 122; sh = sh || 32;
-      var o = { W: width, H: height, elevDeg: elevation, n: bodies.length,
-                labelW: Math.ceil(lw / 2) * 2, labelH: Math.ceil(lh / 2) * 2, selW: Math.ceil(sw / 2) * 2, selH: Math.ceil(sh / 2) * 2 };
-      var key = [o.W, o.H, o.elevDeg, o.n, o.labelW, o.labelH, o.selW, o.selH].join("|");
+      var solve = solveLayoutCached(width, height, bodies.length, measureLabels(nav, bodies.map(function (b) { return b.item; })));
+      var key = solve.key;
       if (key === layoutKey && layout) return;
       layoutKey = key;
-      layout = solveLayout(o);
+      layout = solve.L;
       ringPlane.rotation.x = layout.tilt;
       rings.forEach(function (line) { line.scale.setScalar(layout.R0 + line.userData.k * layout.dR); });
       sun.scale.setScalar(layout.sunPx / layout.P0 / 0.78);
@@ -749,19 +785,12 @@
       if (!still) clock = (clock + dt) % 3600;
       camera.position.x = cameraOffset + (reduce.matches ? 0 : Math.sin(drift * 0.025) * 0.035);
       camera.lookAt(cameraOffset, 0, 0); camera.updateMatrixWorld(); camera.getWorldDirection(forward);
-      var count = bodies.length, baseIndex = Math.floor(position), fraction = position - baseIndex;
+      var count = bodies.length;
       var L = layout, base = L.basePx / L.P0, zMin = Infinity, zMax = -Infinity, i, body;
       var ease = still ? 1 : 1 - Math.exp(-dt / 0.12);
       for (i = 0; i < count; i++) {
         body = bodies[i];
-        // Glide from this slot to the next one along the rings; the planet that wraps from
-        // the far back to the far front travels round behind the sun instead of across the dial
-        var sA = slotOf(((i - baseIndex) % count + count) % count, count);
-        var sB = slotOf(((i - baseIndex - 1) % count + count) % count, count);
-        var aA = angleOf(sA, L), aB = angleOf(sB, L), turn = aB - aA;
-        if (count > 1 && sB !== sA - 1) turn += turn > 0 ? -Math.PI * 2 : Math.PI * 2;
-        var rA = L.R0 + ringOf(sA) * L.dR, rB = L.R0 + ringOf(sB) * L.dR;
-        planePoint(rA + (rB - rA) * fraction, aA + turn * fraction, L.tilt, planeP);
+        orbitPoint(i, position, count, L, planeP);
         body.holder.position.set(planeP.x, planeP.y, planeP.z);
         var selected = smooth(Math.max(0, 1 - Math.abs(position - i)));
         body.hover += (body.hoverTarget - body.hover) * ease;
@@ -799,6 +828,7 @@
       stars.rotation.y = reduce.matches ? 0 : Math.sin(drift * 0.025) * 0.035 + position * 0.015;
       stars.rotation.x = reduce.matches ? 0 : Math.sin(drift * 0.018) * 0.012;
       renderer.render(scene, camera);
+      frames++;
     }
     function lost(event) { event.preventDefault(); onLost(); }
     canvas.addEventListener("webglcontextlost", lost);
@@ -815,7 +845,7 @@
     }
     resize(); theme();
     return { setItems: setItems, resize: resize, theme: theme, draw: draw, dispose: dispose,
-             hover: setHover, animating: animating };
+             hover: setHover, animating: animating, rendered: function () { return frames; } };
     } catch (error) { if (cleanup) cleanup(); throw error; }
   }
 
@@ -838,16 +868,49 @@
       removers.push(function () { element.removeEventListener(type, fn, options); });
     }
     function use3D() { return solar && !narrow.matches && window.innerHeight > 540; }
+
+    /* ---------- Which renderer shows: pending -> 3d, or pending -> 2d ----------
+       "pending": the 3D layout is possible but no 3D frame exists yet. Neither renderer
+         shows: a light CSS placeholder (sun glow, faint rings) sized from the same layout
+         as the scene, and the real buttons positioned from that layout (labels hidden).
+       "3d": the scene rendered a frame and two animation frames passed; the canvas
+         cross-fades in over the placeholder.
+       "2d": 3D failed (import, WebGL, scene error, context loss, or no frame within
+         SAFETY_MS), ?wheel=2d, or the phone / short layout where 3D never applies. */
+    var renderer = "", revealed = false, safetyTimer = 0, safetyDue = false;
+    function eligible3D() { return WHEEL_MODE === "3d" && !failed3D && !narrow.matches && window.innerHeight > 540; }
+    function syncRenderer() {
+      var next = !eligible3D() ? "2d" : solar && revealed ? "3d" : "pending";
+      if (next === renderer) return;
+      renderer = next;
+      nav.dataset.renderer = next;
+      clearTimeout(safetyTimer); safetyTimer = 0; safetyDue = false;
+      if (next === "pending") safetyTimer = setTimeout(onSafety, SAFETY_MS);
+    }
+    function onSafety() {
+      safetyTimer = 0;
+      if (!alive || renderer !== "pending") return;
+      if (paused()) { safetyDue = true; return; }   // hidden tab: the clock restarts when it is back
+      fallback();
+    }
+    // The canvas shows only once it holds a frame: wait for one render, then two rAF ticks
+    function revealWhenDrawn(scene) {
+      var ticks = 0;
+      (function check() {
+        if (!alive || solar !== scene || revealed) return;
+        if (scene.rendered() > 0 && ++ticks >= 2) { revealed = true; syncRenderer(); draw(); return; }
+        requestAnimationFrame(check);
+      })();
+    }
     function fallback() {
       if (solar) solar.dispose();
-      solar = null; failed3D = true;
+      solar = null; revealed = false; failed3D = true;
       nav.querySelectorAll(".wheel__scene").forEach(function (cv) { cv.remove(); });
       nav.classList.remove("wheel--3d");
-      nav.dataset.renderer = "2d";
-      relayout(); kick();
+      relayout(); kick();                   // measure() switches to "2d" and starts the 2D renderer
     }
     function load3D() {
-      if (paused() || failed3D || narrow.matches || window.innerHeight <= 540 || solar) return;
+      if (paused() || !eligible3D() || solar) return;
       if (!three) {
         if (!threeLoad) threeLoad = import(THREE_URL);
         // Planet modules load after Three.js; loadModels() never rejects (missing files are skipped)
@@ -858,10 +921,11 @@
       }
       try {
         solar = createSolarScene(three, nav, fallback, modelMap || {});
+        revealed = false;
         solar.setItems(items); solar.theme();
         nav.classList.add("wheel--3d");
         solar.resize(); solar.draw(pos, drift, opts_);
-        nav.dataset.renderer = "webgl";
+        revealWhenDrawn(solar);
         kick();
       } catch (error) { fallback(); }
     }
@@ -884,6 +948,7 @@
       return '<i class="wheel__sat" style="--k:' + s[0] + ";--t:" + s[1] + "s;--dir:" + s[2] + '"><i></i></i>';
     }).join("");
     nav.innerHTML =
+      '<div class="wheel__placeholder" aria-hidden="true"><i class="wheel__ph-glow"></i><i class="wheel__ph-sun"></i></div>' +
       '<div class="wheel__dial glass" aria-hidden="true">' +
         '<canvas class="wheel__stars wheel__stars--far"></canvas>' +
         '<canvas class="wheel__stars wheel__stars--near"></canvas>' +
@@ -904,9 +969,9 @@
     var starFar = nav.querySelector(".wheel__stars--far");
     var starNear = nav.querySelector(".wheel__stars--near");
     var comet = nav.querySelector(".wheel__comet");
+    var placeholder = nav.querySelector(".wheel__placeholder");
     var opts_ = [];
     nav.classList.toggle("wheel--nofx", !FX);
-    nav.dataset.renderer = "2d";
 
     function planetHtml(p, icon) {
       return '<span class="wheel__icon" aria-hidden="true">' +
@@ -963,10 +1028,15 @@
     function measure() {
       geo.horizontal = narrow.matches;
       geo.step = geo.horizontal ? T.arcStepDeg : T.stepDeg;
-      if (solar && (narrow.matches || window.innerHeight <= 540)) { solar.dispose(); solar = null; }
+      if (solar && (narrow.matches || window.innerHeight <= 540)) {
+        solar.dispose(); solar = null; revealed = false;
+        nav.querySelectorAll(".wheel__scene").forEach(function (cv) { cv.remove(); });
+      }
+      syncRenderer();
       nav.classList.toggle("wheel--arc", geo.horizontal);
-      nav.classList.toggle("wheel--3d", !!use3D());
+      nav.classList.toggle("wheel--3d", renderer !== "2d");   // pending already has the scene's column
       if (solar) solar.resize();
+      else if (renderer === "pending") layoutPending();
       var rect = dial.getBoundingClientRect();
       var navRect = nav.getBoundingClientRect();
       geo.r = rect.width / 2;
@@ -976,7 +1046,57 @@
       geo.ir = geo.r * (geo.horizontal ? T.arcItemRadius : T.itemRadius);
       comet.style.width = clamp(geo.r * 0.3, 56, 120).toFixed(0) + "px";
       comet.style.marginLeft = "-" + comet.style.width;
-      paintStars();
+      if (renderer === "2d") paintStars();  // the 2D renderer starts only when it is the one shown
+    }
+
+    // ---- Pending: the scene's own layout, without Three.js ----
+    var pending = { key: "", L: null, p: { x: 0, y: 0, z: 0 } };
+    function layoutPending() {
+      var W = nav.clientWidth, H = nav.clientHeight;
+      if (!W || !H || !n) return;
+      var solve = solveLayoutCached(W, H, n, measureLabels(nav, items));
+      if (solve.key === pending.key) return;
+      pending.key = solve.key; pending.L = solve.L;
+      // Placeholder sized like the scene: sun and corona where the 3D sun will be, one faint
+      // ellipse per orbit ring (its projected outline)
+      var L = solve.L, cm = L.cam, sun = cm.project(0, 0, 0), p = pending.p;
+      placeholder.style.setProperty("--ph-x", sun.X.toFixed(1) + "px");
+      placeholder.style.setProperty("--ph-y", sun.Y.toFixed(1) + "px");
+      placeholder.style.setProperty("--ph-r", L.sunPx.toFixed(1) + "px");
+      placeholder.querySelectorAll(".wheel__ph-ring").forEach(function (ring) { ring.remove(); });
+      for (var k = 0; k < n; k++) {
+        var r = L.R0 + k * L.dR, box = [Infinity, Infinity, -Infinity, -Infinity];
+        for (var a = 0; a < 4; a++) {
+          planePoint(r, a * Math.PI / 2, L.tilt, p);
+          var q = cm.project(p.x, p.y, p.z);
+          box[0] = Math.min(box[0], q.X); box[1] = Math.min(box[1], q.Y);
+          box[2] = Math.max(box[2], q.X); box[3] = Math.max(box[3], q.Y);
+        }
+        var ring = document.createElement("i");
+        ring.className = "wheel__ph-ring" + (k === 0 ? " wheel__ph-ring--main" : "");
+        ring.style.cssText = "left:" + box[0].toFixed(1) + "px;top:" + box[1].toFixed(1) + "px;width:" +
+          (box[2] - box[0]).toFixed(1) + "px;height:" + (box[3] - box[1]).toFixed(1) + "px";
+        placeholder.appendChild(ring);
+      }
+    }
+    // The real buttons sit where the 3D planets will appear, so focus and clicks work now
+    function drawPending() {
+      var L = pending.L;
+      if (!L) return;
+      var tanHalf = Math.tan(12 * Math.PI / 180), p = pending.p, H = nav.clientHeight;
+      for (var i = 0; i < n; i++) {
+        orbitPoint(i, pos, n, L, p);
+        var q = L.cam.project(p.x, p.y, p.z), li = opts_[i];
+        var selected = smooth(Math.max(0, 1 - Math.abs(pos - i)));
+        var size = L.basePx / L.P0 * (1 + LAYOUT.activeBoost * selected);
+        var hitSize = clamp(size * H / (Math.max(0.1, q.z) * tanHalf), 44, 100);
+        li.style.setProperty("--hit-size", hitSize.toFixed(1) + "px");
+        li.style.transform = "translate3d(" + q.X.toFixed(2) + "px," + q.Y.toFixed(2) + "px,0)";
+        li.style.zIndex = String(Math.round(1000 - q.z * 10));
+        li.style.pointerEvents = "";
+        li.style.setProperty("--near", selected.toFixed(3));
+        li.querySelector("button").tabIndex = 0;
+      }
     }
 
     // ---- Starfield: two canvases, painted only on resize / theme change ----
@@ -1019,7 +1139,7 @@
       if (theme === paintedTheme) return;
       paintedTheme = theme;
       starKey = "";
-      paintStars();
+      if (renderer === "2d") paintStars();
       if (solar) { try { solar.theme(); } catch (error) { fallback(); } }
       draw();
     }
@@ -1048,6 +1168,7 @@
         try { solar.draw(pos, drift, opts_); } catch (error) { fallback(); }
         return;
       }
+      if (renderer === "pending") { drawPending(); return; }
       var step = geo.step;
       ticks.style.transform = "rotate(" + (-pos * step).toFixed(3) + "deg)";
       applyStars();
@@ -1082,7 +1203,7 @@
     // ---- The one shared loop: spring + ambience ----
     var lastAmb = 0;
     function paused() { return !alive || busy || document.hidden; }
-    function ambienceOn() { return FX && !reduce.matches && !paused() && n > 0; }
+    function ambienceOn() { return FX && !reduce.matches && !paused() && n > 0 && (renderer === "2d" || !!use3D()); }
 
     function frame(now) {
       raf = 0;
@@ -1127,7 +1248,7 @@
       lastAmb = now;
       drift = (drift + dtA) % 3600;
       if (use3D()) { if (!alreadyDrawn) draw(); }
-      else { applyStars(); stepComet(now); }
+      else if (renderer === "2d") { applyStars(); stepComet(now); }
       return true;
     }
 
@@ -1187,6 +1308,7 @@
       else {
         lastAmb = 0;
         cometAt = Math.max(cometAt, performance.now() + 3000);
+        if (safetyDue && renderer === "pending") { safetyDue = false; safetyTimer = setTimeout(onSafety, SAFETY_MS); }
         if (!reduce.matches || pos !== target) kick();
         load3D();
       }
@@ -1277,8 +1399,9 @@
       var d = a - drag.angle;
       if (d > 180) d -= 360; else if (d < -180) d += 360;
       drag.angle = a;
-      var delta = use3D() ? ((e.clientX - drag.x) - (e.clientY - drag.y)) / 90 : -d / geo.step;
-      if (use3D()) { drag.x = e.clientX; drag.y = e.clientY; }
+      var flat = renderer !== "2d";          // 3D or pending: the scene's layout, dragged in screen space
+      var delta = flat ? ((e.clientX - drag.x) - (e.clientY - drag.y)) / 90 : -d / geo.step;
+      if (flat) { drag.x = e.clientX; drag.y = e.clientY; }
       if (reduce.matches) {
         drag.rawPos += delta;
         return;                              // snap once on release; no orbit travel
@@ -1423,7 +1546,7 @@
       destroy: function () {
         alive = false;
         if (raf) cancelAnimationFrame(raf);
-        clearTimeout(wheelTimer);
+        clearTimeout(wheelTimer); clearTimeout(safetyTimer);
         removers.forEach(function (remove) { remove(); });
         observers.forEach(function (observer) { observer.disconnect(); });
         if (solar) solar.dispose();
