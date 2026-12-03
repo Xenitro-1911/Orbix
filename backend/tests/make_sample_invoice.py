@@ -23,8 +23,17 @@ Writes into backend/sample_data/:
   sample_invoice_long_relabelled.pdf   1 page, same positions, total labelled
                                        "Tasumisele kuulub:" (position-only path)
 
+  Glued label+value tokens (the text layer has no space between label and value):
+  sample_invoice_glued.pdf             "Reg nr.10030746", "IBAN:EE...", "Arve nr.2024001",
+                                       "Kuupäev:01.03.2026", "Kokku:123,45", plus tokens that
+                                       must stay whole (plain IBAN, NP-221, ARVE2024001,
+                                       1.234,56, an e-mail address)
+  sample_invoice_spaced.pdf            the spaced twin: same labels and values with spaces,
+                                       other positions ("Reg. nr 10030746", "IBAN: EE38 ...")
+
 Everything is invented: "Northwind Bakery OÜ", registration number 12345678,
-and an IBAN that only has a valid checksum (it belongs to no bank account).
+and an IBAN that only has a valid checksum (it belongs to no bank account). The
+glued pair uses the invented "Lõunatuul Paber OÜ" and its own invented IBAN.
 """
 import io
 from pathlib import Path
@@ -254,13 +263,89 @@ def long_invoices(out: Path) -> None:
                  LONG_TOTALS["long_relabelled"], total_label="Tasumisele kuulub:")
 
 
+# ---------- Glued label+value tokens and their spaced twin ----------
+
+GLUED = {                 # what both files contain (expected parses)
+    "supplier": "Lõunatuul Paber OÜ",
+    "reg_number": "10030746",
+    "iban": make_iban("EE", "9900007654321098"),   # fictional bank code 99, valid checksum only
+    "other_iban": make_iban("EE", "9900001111222233"),
+    "invoice_no": "2024001",
+    "issue_date": ("01.03.2026", "2026-03-01"),
+    "amount": ("123,45", "123.45"),
+}
+
+
+def glued_invoice(path: Path) -> None:
+    """Labels and values drawn as ONE string without a space: the PDF text layer then
+    holds 'nr.10030746', 'IBAN:EE...', 'Kokku:123,45' as single words."""
+    g = GLUED
+    c = canvas.Canvas(str(path), pagesize=A4)
+    w, h = A4
+    c.setTitle("Arve 2024001 (fictional sample, glued labels)")
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(60, h - 70, g["supplier"])
+    c.setFont("Helvetica", 10)
+    c.drawString(60, h - 92, "Reg nr." + g["reg_number"])
+    c.drawString(60, h - 108, "IBAN:" + g["iban"])
+    c.drawString(60, h - 124, "e-post: arved@example.com")
+    c.setFont("Helvetica", 11)
+    c.drawString(60, h - 170, "Arve nr." + g["invoice_no"])
+    c.drawString(60, h - 188, "Kuupäev:" + g["issue_date"][0])
+    # Tokens that must never be split
+    c.setFont("Helvetica", 10)
+    c.drawString(60, h - 240, "Viide NP-221")
+    c.drawString(60, h - 256, "Tellimus ARVE2024001")
+    c.drawString(60, h - 272, "Konto " + g["other_iban"])
+    c.drawString(60, h - 288, "Eelmine saldo 1.234,56")
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(300, h - 340, "Kokku:" + g["amount"][0])
+    c.setFont("Helvetica", 8)
+    c.drawString(60, 50, "Fictional sample invoice for testing Orbix. Not a real company or bank account.")
+    c.showPage()
+    c.save()
+
+
+def spaced_invoice(path: Path) -> None:
+    """The same fields with a space between label and value, at other positions."""
+    g = GLUED
+    c = canvas.Canvas(str(path), pagesize=A4)
+    w, h = A4
+    c.setTitle("Arve 2024001 (fictional sample, spaced labels)")
+    c.setFont("Helvetica-Bold", 16)
+    c.drawString(320, h - 60, g["supplier"])
+    c.setFont("Helvetica", 10)
+    c.drawString(320, h - 84, "Reg. nr")
+    c.drawString(380, h - 84, g["reg_number"])
+    c.drawString(320, h - 100, "IBAN:")
+    c.drawString(360, h - 100, grouped(g["iban"]))
+    c.setFont("Helvetica", 11)
+    c.drawString(60, h - 200, "Arve nr.")
+    c.drawString(140, h - 200, g["invoice_no"])
+    c.drawString(60, h - 218, "Kuupäev:")
+    c.drawString(140, h - 218, g["issue_date"][0])
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(300, h - 400, "Kokku:")
+    c.drawString(380, h - 400, g["amount"][0])
+    c.setFont("Helvetica", 8)
+    c.drawString(60, 50, "Fictional sample invoice for testing Orbix. Not a real company or bank account.")
+    c.showPage()
+    c.save()
+
+
+def glued_invoices(out: Path) -> None:
+    glued_invoice(out / "sample_invoice_glued.pdf")
+    spaced_invoice(out / "sample_invoice_spaced.pdf")
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     layout_a(OUT / "sample_invoice_northwind.pdf")
     layout_b(OUT / "sample_invoice_northwind_moved.pdf")
     scanned(OUT / "sample_invoice_scanned.pdf")
     long_invoices(OUT)
-    print(f"Wrote 9 fictional sample PDFs to {OUT}")
+    glued_invoices(OUT)
+    print(f"Wrote 11 fictional sample PDFs to {OUT}")
     print(f"  IBAN (fictional, valid checksum): {IBAN}")
 
 

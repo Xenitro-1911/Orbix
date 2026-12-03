@@ -6,7 +6,10 @@ and only its words, field results and preview images leave this module.
 Pipeline
   check_upload(data)      size (413), %PDF magic (415)
   read_pdf(data)          pages (<= 5), words with top-left coordinates,
-                          PNG previews at ~110 dpi; 422 if there is no text layer
+                          PNG previews at ~110 dpi; 422 if there is no text layer.
+                          A glued label+value word ('nr.10030746') is split in two at
+                          its exact character boundary (split_word); ids stay the
+                          running index
   run_template(doc, tf)   for each template field: find the anchor label,
                           take the value to its right / on the line below,
                           else fall back to the saved bbox; then parse
@@ -146,16 +149,21 @@ def _read_pdf(data: bytes, images: bool = True) -> dict:
             for number, page in enumerate(pdf.pages, start=1):
                 ox, oy = float(page.bbox[0]), float(page.bbox[1])
                 width, height = float(page.width), float(page.height)
-                for w in page.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False):
+                for w in page.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False,
+                                            return_chars=True):
                     text = w["text"].strip()
                     if not text:
                         continue
                     # pdfplumber's x0/x1/top/bottom are already top-left origin
-                    words.append({
-                        "i": len(words), "page": number, "text": text,
-                        "x0": _round(w["x0"] - ox), "y0": _round(w["top"] - oy),
-                        "x1": _round(w["x1"] - ox), "y1": _round(w["bottom"] - oy),
-                    })
+                    word = {"page": number, "text": text,
+                            "x0": _round(w["x0"] - ox), "y0": _round(w["top"] - oy),
+                            "x1": _round(w["x1"] - ox), "y1": _round(w["bottom"] - oy)}
+                    # A glued label+value ('nr.10030746') becomes separate words, cut at the
+                    # exact character boundary; ids stay the running index, so they remain
+                    # unique, in reading order and equal to the position in `words`
+                    for piece in split_word(word, _char_edges(w, text, ox)):
+                        piece["i"] = len(words)
+                        words.append(piece)
                 if not images:
                     pages.append({"page": number, "width": _round(width), "height": _round(height),
                                   "scale": None, "image": None})
@@ -179,6 +187,103 @@ def _read_pdf(data: bytes, images: bool = True) -> dict:
     if not words:
         raise ExtractError(422, NO_TEXT)
     return {"pages": pages, "words": words}
+
+
+# ======================================================================
+# Glued label+value tokens: 'nr.10030746' -> 'nr.' + '10030746'
+# ======================================================================
+#
+# PDFs often draw a label and its value with no space ('Reg nr.10030746',
+# 'IBAN:EE38...'), so the text layer holds one word and the user could not select
+# the value alone. A word is split in two, conservatively, only when:
+#   A) a short letter prefix (1-8 letters, up to three dot-joined parts such as
+#      'Reg.nr') ends in '.', ':' or '#' and is directly followed by a digit or a
+#      letter-digit value (1-4 letters then a digit): 'nr.10030746', 'No.12345',
+#      'Reg.nr:10030746', 'Arve:2024001', 'Kokku:123,45'; or the token is '#'
+#      followed by a digit: '#4411';
+#   B) a letter label (up to 20 letters, optionally dot-joined) ends in ':' and is
+#      followed by anything: 'IBAN:EE382200221020145685', 'Kuupäev:01.03.2026'.
+# Never split: e-mail addresses ('@'), URLs ('://', 'www.', 'name.tld'), any word
+# with an internal hyphen ('NP-221', 'Arve:NWB-2026-0042'), and tokens without a
+# letter label before the punctuation (amounts '1.234,56', dates '01.03.2026',
+# IBANs, 'ARVE2024001', 'KMKR' have none).
+
+_L = r"[^\W\d_]"                                    # any letter, Estonian Ä Ö Ü Õ Š Ž included
+_SPLIT_A = re.compile(rf"((?:{_L}{{1,8}}\.){{0,2}}{_L}{{1,8}}[.:#]|#)((?:{_L}{{1,4}})?\d.*)", re.S)
+_SPLIT_B = re.compile(rf"((?:{_L}{{1,8}}\.){{0,2}}{_L}{{1,20}}:)(.+)", re.S)
+_NO_SPLIT = re.compile(r"@|://|^www\.|\w-\w|[a-z]\.[a-z]{2,}(?:/|$)", re.I)
+
+# Relative glyph widths for words without character boxes (OCR): narrow punctuation
+# and digits-ish, wide capitals; good enough to place a cut inside the word's box
+_NARROW, _WIDE = set(".,:;'|!ilIjft1()[]"), set("MWmwÖÄÜÕOQGDHN@%")
+
+
+def split_text(text: str):
+    """The two pieces of a glued label+value token, or None when it stays one word."""
+    if not text or any(ch.isspace() for ch in text) or _NO_SPLIT.search(text):
+        return None
+    m = _SPLIT_A.fullmatch(text) or _SPLIT_B.fullmatch(text)
+    if not m or not m.group(2):
+        return None
+    return m.group(1), m.group(2)
+
+
+def _char_edges(w: dict, text: str, ox: float):
+    """Left edge (page coordinates) of every character of `text`, from pdfplumber's
+    per-character boxes; None when they do not map one-to-one (ligatures, rotated
+    text, stripped blanks): the caller then estimates the cut."""
+    chars = w.get("chars") or []
+    edges = []
+    for c in chars:
+        if c.get("upright") is False:
+            return None
+        t = c.get("text") or ""
+        if len(t) != 1:                                 # a ligature or empty glyph: no exact mapping
+            return None
+        edges.append(float(c["x0"]) - ox)
+    if len(edges) != len(text) or "".join(c["text"] for c in chars) != text:
+        return None
+    return edges
+
+
+def _estimated_cut(word: dict, k: int) -> float:
+    """x of the boundary before character k, from relative glyph widths (OCR words)."""
+    def width(ch):
+        return 0.32 if ch in _NARROW else 0.85 if ch in _WIDE else 0.62 if ch.isupper() else 0.55
+    weights = [width(ch) for ch in word["text"]]
+    total = sum(weights) or 1.0
+    return word["x0"] + (word["x1"] - word["x0"]) * sum(weights[:k]) / total
+
+
+def split_word(word: dict, edges=None) -> list:
+    """[word] or its two pieces. Pieces copy every other key (page, conf, ...), keep
+    the line (same y0/y1), touch at the character boundary (first.x1 == second.x0)
+    and stay inside the original box; their texts concatenate to the original.
+    edges: per-character left edges (exact cut); without them the cut is estimated."""
+    parts = split_text(word["text"])
+    if not parts:
+        return [word]
+    k = len(parts[0])
+    cut = edges[k] if edges and len(edges) == len(word["text"]) else _estimated_cut(word, k)
+    cut = _round(min(max(cut, word["x0"]), word["x1"]))
+    if not word["x0"] < cut < word["x1"]:
+        return [word]                                   # degenerate box: keep the word whole
+    first, second = dict(word), dict(word)
+    first["text"], first["x1"] = parts[0], cut
+    second["text"], second["x0"] = parts[1], cut
+    return [first, second]
+
+
+def split_glued_words(words: list) -> list:
+    """Split every glued token in an already built word list (e.g. OCR words, which
+    have no character boxes) and renumber "i" as the running index, as read_pdf does."""
+    out = []
+    for w in words:
+        for piece in split_word(w):
+            piece = dict(piece)
+            piece["i"] = len(out)
+            out.append(piece)
+    return out
 
 
 # ======================================================================
@@ -465,12 +570,14 @@ def parse_amount(words):
 
 
 def parse_reg_number(words):
+    """Digits and letters only, with at least one digit. Stray punctuation at either end and
+    spaces are dropped; punctuation inside ('12-345') is not a registration number."""
     if not words:
         raise ValueError("No registration number found")
-    t = _strip(words[0]["text"]).rstrip(".")
-    if re.fullmatch(r"\d{1,20}", t):
+    t = re.sub(r"\s+", "", words[0]["text"]).strip(".,:;#()[]*'\"")
+    if re.fullmatch(r"[0-9A-Za-z]{1,20}", t) and re.search(r"\d", t):
         return t, words[:1]
-    raise ValueError(f"'{words[0]['text']}' is not a registration number (digits only)")
+    raise ValueError(f"'{words[0]['text']}' is not a registration number")
 
 
 def parse_iban(words):
@@ -500,6 +607,68 @@ PARSERS = {
 # Running a template
 # ======================================================================
 
+# ======================================================================
+# Value cleaning (defence in depth): label text left in front of a value
+# ======================================================================
+# Glued tokens are split when the PDF is read, but imports stored before that,
+# OCR text and odd layouts can still hand a value over with its label in front
+# ('nr.10030746', 'Reg nr 10030746', 'IBAN:EE38...', '#4411'). For these fields the
+# label prefix is removed and reported in the field's (informational) message.
+
+_CLEANED_FIELDS = ("reg_number", "invoice_no", "iban")
+_VALUE_PREFIX = re.compile(r"""^\s*(?:
+      reg(?:istri)?(?:\s*\.)?\s*(?:nr|no|kood)\b\s*[.:#]*          # 'Reg nr', 'Reg.nr:', 'Registrikood'
+    | reg\s*[.:]+                                                 # 'Reg.', 'Reg:'
+    | (?:arve|invoice|iban)(?:\s*(?:nr|no)\b)?\s*[.:#]+           # 'Arve nr:', 'IBAN:'
+    | (?:arve|invoice|iban)(?:\s*(?:nr|no)\b)?\s+                 # 'Arve nr 2024001', 'IBAN EE38 ...'
+    | (?:nr|no|n\u00ba)\s*[.:#]+                                   # 'nr.', 'nr:', 'No.'
+    | (?:nr|no|n\u00ba)\b\s+                                       # a bare 'nr' word before the value
+    | \#                                                          # '#4411'
+    )""", re.I | re.X)
+
+
+def clean_value_words(name: str, words: list):
+    """(words, message): for reg_number / invoice_no / iban, drop a label prefix from the
+    start of the value words. Whole label words are dropped; a word that starts with the
+    label is replaced by a copy holding the rest (same id and box). message is '' or
+    "Removed 'nr.' from the value"."""
+    if name not in _CLEANED_FIELDS or not words:
+        return words, ""
+    joined = " ".join(w["text"] for w in words)
+    m = _VALUE_PREFIX.match(joined)
+    if not m:
+        return words, ""
+    cut = m.end()
+    while cut < len(joined) and joined[cut] in " .:;,#":        # stray punctuation and spaces
+        cut += 1
+    if cut >= len(joined):
+        return words, ""                                         # nothing but a label: let the parser say so
+    out, start = [], 0
+    for w in words:
+        end = start + len(w["text"])
+        if start >= cut:
+            out.append(w)
+        elif end > cut:
+            piece = dict(w)
+            piece["text"] = w["text"][cut - start:]
+            out.append(piece)
+        start = end + 1
+    return out, f"Removed '{joined[:cut].strip()}' from the value"
+
+
+def _label_only(name: str, words: list) -> bool:
+    """True when the words are nothing but a label prefix ('nr', 'nr.', 'Reg nr:')."""
+    if name not in _CLEANED_FIELDS or not words:
+        return False
+    joined = " ".join(w["text"] for w in words)
+    m = _VALUE_PREFIX.match(joined + " 0")             # a stand-in value after the run
+    return bool(m) and m.end() >= len(joined)
+
+
+def _join_messages(*parts):
+    return " ".join(p for p in parts if p)
+
+
 def _result(status, value=None, page=None, used=(), message=""):
     return {"value": value, "status": status, "page": page,
             "word_ids": [w["i"] for w in used], "message": message}
@@ -509,19 +678,41 @@ def missing_fields(message="No template for this supplier yet: select each value
     return {name: _result("missing", message=message) for name in FIELDS}
 
 
+def _label_key(text: str) -> str:
+    """Label text for matching: normalised, with spaces and . : ; , # ( ) [ ] * removed,
+    so 'Reg. nr', 'Reg nr.', 'Reg.nr:' and the words 'Reg' + 'nr.' all read 'regnr'."""
+    return re.sub(r"[\s.:;,#()\[\]*]+", "", norm(text))
+
+
+def _label_spans(line, want):
+    """(s, e) for every run of whole consecutive words line[s..e] whose label keys
+    concatenate to `want`, however the label was split into words."""
+    keys = [_label_key(w["text"]) for w in line]
+    for s in range(len(line)):
+        if not keys[s] or not want.startswith(keys[s]):
+            continue
+        acc = ""
+        for e in range(s, len(line)):
+            acc += keys[e]
+            if acc == want:
+                yield s, e
+                break
+            if not want.startswith(acc):
+                break
+
+
 def _find_anchor(lines_by_page, anchor, pref_page, bbox):
-    """All occurrences of the anchor's tokens as consecutive words on one line.
+    """All occurrences of the anchor as consecutive whole words on one line, matched on
+    the label key (so a template taught on 'Reg.nr:' finds 'Reg. nr' and the reverse).
     Preference: the template page, then the occurrence nearest the saved bbox."""
-    want = [t for t in (norm_token(x) for x in norm(anchor).split()) if t]
+    want = _label_key(anchor or "")
     if not want:
         return None
     hits = []
     for page, lines in lines_by_page.items():
         for li, line in enumerate(lines):
-            toks = [norm_token(w["text"]) for w in line]
-            for s in range(0, len(toks) - len(want) + 1):
-                if toks[s:s + len(want)] == want:
-                    hits.append((page, li, s, s + len(want) - 1))
+            for s, e in _label_spans(line, want):
+                hits.append((page, li, s, e))
     if not hits:
         return None
 
@@ -583,17 +774,13 @@ def _whole_label_hits(lines_by_page, anchor, direction):
     """Every occurrence of the anchor that is the WHOLE label, in reading order (page, line, x).
     'Kokku' does not match inside 'Lehekülje kokku' or 'Vahesumma kokku', and 'Summa' does not
     match the start of 'Summa kokku'. For 'below' the anchor must be the whole header run."""
-    want = [t for t in (norm_token(x) for x in norm(anchor).split()) if t]
+    want = _label_key(anchor or "")
     if not want:
         return []
     hits = []
     for page in sorted(lines_by_page):
         for li, line in enumerate(lines_by_page[page]):
-            toks = [norm_token(w["text"]) for w in line]
-            for s in range(0, len(toks) - len(want) + 1):
-                if toks[s:s + len(want)] != want:
-                    continue
-                e = s + len(want) - 1
+            for s, e in _label_spans(line, want):
                 if s > 0 and _contiguous(line[s - 1], line[s]):
                     continue                     # a longer label continues to the left
                 if e + 1 < len(line) and _contiguous(line[e], line[e + 1]):
@@ -653,7 +840,14 @@ def run_field(lines_by_page, tf):
     elif tf.get("anchor_text"):
         hit = _find_anchor(lines_by_page, tf["anchor_text"], tf.get("page") or 1, bbox)
         if hit:
-            candidates = _value_words(lines_by_page, hit, tf.get("direction") or "right")
+            direction = tf.get("direction") or "right"
+            candidates = _value_words(lines_by_page, hit, direction)
+            if direction == "right" and _label_only(name, candidates):
+                # The run after the saved label is more label ('Reg' + 'nr' when the template was
+                # taught as 'Reg'): treat it as part of the label and take the next run
+                line = lines_by_page[hit[0]][hit[1]]
+                end = max(line.index(w) for w in candidates)
+                candidates = _value_words(lines_by_page, (hit[0], hit[1], hit[2], end), direction)
             how = "anchor"
             if not candidates:
                 return _result("missing", page=hit[0],
@@ -664,6 +858,7 @@ def run_field(lines_by_page, tf):
     if not candidates:
         label = f"'{tf['anchor_text']}'" if tf.get("anchor_text") else "the saved position"
         return _result("missing", message=f"Could not find {label} on this invoice")
+    candidates, cleaned = clean_value_words(name, candidates)      # informational, never blocking
     try:
         value, used = parser(candidates)
     except ValueError as exc:
@@ -674,7 +869,8 @@ def run_field(lines_by_page, tf):
         msg = "Found by position only: the label was not on this invoice. Please double-check."
     else:
         msg = "Found by position only (the template has no label for this field). Please double-check."
-    return _result("ok", value=value, page=used[0]["page"], used=used, message=msg)
+    return _result("ok", value=value, page=used[0]["page"], used=used,
+                   message=_join_messages(cleaned + "." if cleaned else "", msg))
 
 
 def run_template(doc: dict, template_fields: list) -> dict:
@@ -723,6 +919,9 @@ def derive_template(doc: dict, selection: dict) -> list:
         if len(pages) != 1:
             raise ExtractError(422, f"The words for {name} must be on one page.")
         page = pages.pop()
+        # A label selected with the value ('nr.' + '10030746', or a glued 'nr.10030746' in an
+        # import stored before glued tokens were split) is dropped: it becomes the anchor instead
+        chosen, cleaned = clean_value_words(name, chosen)
         try:
             value, _ = PARSERS[name](chosen)
         except ValueError as exc:
@@ -764,6 +963,8 @@ def derive_template(doc: dict, selection: dict) -> list:
                     break
         field = {"field_name": name, "anchor_text": anchor, "direction": direction, "page": page,
                  "bbox_x0": x0, "bbox_y0": y0, "bbox_x1": x1, "bbox_y1": y1}
+        if cleaned:
+            field["message"] = cleaned + "."               # informational; imports.py stores only the columns above
         # Self-check: the template must find the same value on its own source
         check = run_field(lines_by_page, field)
         if anchor and (check["status"] != "ok" or check["value"] != value):

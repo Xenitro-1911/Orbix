@@ -1,0 +1,16 @@
+# Optional OCR support for scanned invoices. NOT installed by default.
+# Without any of this, scanned PDFs are refused politely, exactly as before.
+#
+# Option 1 (recommended): Tesseract. No pip package is needed.
+#   Windows: install the UB Mannheim build from
+#     https://github.com/UB-Mannheim/tesseract/wiki
+#   In the installer, under "Additional language data", tick "Estonian".
+#   (English is included by default.) Keep the default folder
+#   C:\Program Files\Tesseract-OCR, or add the folder to PATH.
+#   Check:  tesseract --list-langs   (should list eng and est)
+#   Restart the backend afterwards; the engine is detected once at startup.
+#
+# Option 2 (fallback if Tesseract is absent): RapidOCR. Has no Estonian model.
+# rapidocr-onnxruntime
+#
+# Nothing else is required.

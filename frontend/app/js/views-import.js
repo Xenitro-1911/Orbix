@@ -233,7 +233,7 @@
     }
     function workspaceMarkup() {
       return `<div class="oxi-toolbar"><p><strong>${esc(chosen()?.name)}</strong> · ${esc(file?.name)}</p>${button('skip', 'Skip this PDF')}</div>
-        <div class="oxi-workspace"><section class="oxi-document" aria-label="Invoice PDF"><div class="oxi-pagebar">${button('prev-page', 'Previous page', false, pageIndex === 0 ? 'disabled' : '')}<span>Page ${pageIndex + 1} of ${result.pages.length}</span>${button('next-page', 'Next page', false, pageIndex >= result.pages.length - 1 ? 'disabled' : '')}${button('zoom', zoomed ? 'Fit PDF to width' : 'Enlarge PDF', false, `aria-pressed="${zoomed}"`)}</div><div class="oxi-page-scroll" tabindex="0" role="region" aria-label="PDF preview. Page Up and Page Down change pages; scroll to inspect an enlarged page."><div class="oxi-page${zoomed ? ' is-zoomed' : ''}" data-page></div></div><div class="oxi-preview-notice" data-preview-notice role="status" aria-live="polite"></div><p class="oxi-note" data-word-note></p></section>
+        <div class="oxi-workspace"><section class="oxi-document" aria-label="Invoice PDF"><div class="oxi-pagebar">${button('prev-page', 'Previous page', false, pageIndex === 0 ? 'disabled' : '')}<span>Page ${pageIndex + 1} of ${result.pages.length}</span>${button('next-page', 'Next page', false, pageIndex >= result.pages.length - 1 ? 'disabled' : '')}${button('zoom', zoomed ? 'Fit PDF to width' : 'Enlarge PDF', false, `aria-pressed="${zoomed}"`)}</div>${result.ocr === true ? '<p class="oxi-note" data-ocr-note>Read by OCR, please check every field</p>' : ''}<div class="oxi-page-scroll" tabindex="0" role="region" aria-label="PDF preview. Page Up and Page Down change pages; scroll to inspect an enlarged page."><div class="oxi-page${zoomed ? ' is-zoomed' : ''}" data-page></div></div><div class="oxi-preview-notice" data-preview-notice role="status" aria-live="polite"></div><p class="oxi-note" data-word-note></p></section>
         <aside class="oxi-panel">${state === 'teach' ? teachMarkup() : reviewMarkup()}</aside></div>`;
     }
     function teachMarkup() {
@@ -573,8 +573,9 @@
       if (control.dataset.field != null) { fieldIndex = Number(control.dataset.field); refreshTeaching(); return; }
       if (control.dataset.word != null) {
         if (suppressClick) { suppressClick = false; return; }
+        const id = wordAt(event, control).dataset.word;
         const key = definitions[fieldIndex][0], previous = (selections[key] || []).slice(-1)[0];
-        pickRange(event.shiftKey && previous != null ? previous : control.dataset.word, control.dataset.word, event.shiftKey); return;
+        pickRange(event.shiftKey && previous != null ? previous : id, id, event.shiftKey); return;
       }
       if (action === 'restart') {
         if (!canDiscard()) return;
@@ -678,18 +679,30 @@
       root.querySelector('.oxi-page-scroll').scrollTo({ top: 0, left: 0, behavior: 'instant' });
       message(`Page ${pageIndex + 1} of ${result.pages.length}`);
     }
+    // Words can touch (a glued 'nr.10030746' arrives as 'nr.' + '10030746' sharing one edge):
+    // a pointer is resolved against the word boxes in PDF points, so the word whose box
+    // contains the pointer wins even where sub-pixel rounding lets two buttons overlap.
+    // Keyboard activation (no pointer position) keeps the focused button.
+    function wordAt(event, node) {
+      if (!node || (event.type === 'click' && event.detail === 0)) return node;
+      const overlay = node.closest('[data-overlay]'), page = currentPage(), rect = overlay?.getBoundingClientRect();
+      if (!rect?.width || !rect.height || !(Number(page?.width) > 0) || !(Number(page?.height) > 0)) return node;
+      const x = (event.clientX - rect.left) / rect.width * page.width, y = (event.clientY - rect.top) / rect.height * page.height;
+      const hit = (page.words || []).find(word => x >= word.x0 && x < word.x1 && y >= word.y0 && y <= word.y1);
+      return (hit && overlay.querySelector(`[data-word="${CSS.escape(String(hit.i))}"]`)) || node;
+    }
     let dragStart = null, dragLast = null, suppressClick = false, dragResetTimer;
     root.addEventListener('pointerdown', event => {
       const confirm = event.target.closest('[data-action="confirm"]');
       if (confirm && event.button === 0) { beginHold(confirm); return; }
       const word = event.target.closest('[data-word]');
       if (!ctx.canWrite || busy || !word || event.button !== 0 || event.pointerType === 'touch') return;
-      dragStart = word.dataset.word; dragLast = dragStart; suppressClick = false;
+      dragStart = wordAt(event, word).dataset.word; dragLast = dragStart; suppressClick = false;
     });
     root.addEventListener('pointerout', event => { if (holdTarget && !holdTarget.contains(event.relatedTarget)) cancelHold(); });
     root.addEventListener('pointermove', event => {
       if (dragStart == null || !event.buttons) return;
-      const word = event.target.closest('[data-word]');
+      const node = event.target.closest('[data-word]'), word = node && wordAt(event, node);
       if (word && word.dataset.word !== dragLast) { dragLast = word.dataset.word; suppressClick = true; pickRange(dragStart, dragLast, event.shiftKey); }
     });
     const endDrag = () => { dragStart = null; dragLast = null; clearTimeout(dragResetTimer); dragResetTimer = setTimeout(() => { suppressClick = false; }, 0); };

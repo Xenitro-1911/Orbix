@@ -17,6 +17,13 @@ company (owned by the demo user) with some rows in it, then checks:
 - Round 3: location edit + keywords, location suggestion on extract, sharp
   page render (PNG + X-Scale), bulk add (happy path and all-or-nothing
   failure), invoice dossier, location-filtered reports and spend by location
+- Glued label+value tokens (engine level, no server or database needed):
+  python smoke_test.py --engine   runs only these; a full run starts with them.
+  Glued words split into exact touching pieces, plain IBANs / invoice numbers /
+  amounts / e-mail stay whole, a template taught on the glued file reads the
+  spaced twin and the reverse, saved labels match however they are split,
+  and value cleaning removes 'nr.' with an informational message.
+  (Needs pdfplumber and reportlab; the PDFs are written to a temp folder.)
 """
 import atexit
 import secrets
@@ -25,7 +32,174 @@ import time
 from datetime import date
 from pathlib import Path
 
-import requests
+
+
+def engine_checks(record):
+    """Pure-Python checks of app.extract on freshly generated glued/spaced PDFs."""
+    import importlib.util
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from app import extract as X
+    spec = importlib.util.spec_from_file_location(
+        "make_sample_invoice", Path(__file__).resolve().parent / "tests" / "make_sample_invoice.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    g = gen.GLUED
+
+    # 1) The split rules on their own
+    split_cases = {
+        "nr.10030746": ("nr.", "10030746"), "No.12345": ("No.", "12345"),
+        "Reg.nr:10030746": ("Reg.nr:", "10030746"), "Arve:2024001": ("Arve:", "2024001"),
+        "Kokku:123,45": ("Kokku:", "123,45"), "#4411": ("#", "4411"),
+        "IBAN:EE382200221020145685": ("IBAN:", "EE382200221020145685"),
+        "Kuupäev:01.03.2026": ("Kuupäev:", "01.03.2026"), "Nr.A123": ("Nr.", "A123"),
+    }
+    for text, want in split_cases.items():
+        got = X.split_text(text)
+        record(got == want, f"split '{text}' -> {want}", str(got))
+    for text in ("EE382200221020145685", "NP-221", "ARVE2024001", "1.234,56", "01.03.2026",
+                 "arved@example.com", "https://example.com/a1", "www.example.com", "KMKR",
+                 "Arve:NWB-2026-0042", "nr.", "e-post:", "St.Peterburi"):
+        record(X.split_text(text) is None, f"'{text}' is never split", str(X.split_text(text)))
+
+    # 2) Estimated cut (OCR words have no character boxes): pieces touch, inside the box
+    ocr = X.split_glued_words([{"text": "nr.10030746", "page": 1, "x0": 100.0, "y0": 10.0, "x1": 160.0,
+                                "y1": 20.0, "conf": 90.0}, {"text": "Kokku", "page": 1, "x0": 170.0,
+                                "y0": 10.0, "x1": 200.0, "y1": 20.0, "conf": 90.0}])
+    record([w["text"] for w in ocr] == ["nr.", "10030746", "Kokku"] and [w["i"] for w in ocr] == [0, 1, 2]
+           and ocr[0]["x0"] == 100.0 and ocr[0]["x1"] == ocr[1]["x0"] and 100 < ocr[0]["x1"] < 160
+           and ocr[1]["x1"] == 160.0 and ocr[1]["conf"] == 90.0,
+           "OCR word without char boxes: estimated cut, touching pieces, ids renumbered", str(ocr))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        glued_pdf, spaced_pdf = Path(tmp) / "glued.pdf", Path(tmp) / "spaced.pdf"
+        gen.glued_invoice(glued_pdf)
+        gen.spaced_invoice(spaced_pdf)
+        glued = X.read_pdf(glued_pdf.read_bytes(), images=False)
+        spaced = X.read_pdf(spaced_pdf.read_bytes(), images=False)
+        import pdfplumber
+        with pdfplumber.open(str(glued_pdf)) as pdf:          # the unsplit words, with character boxes
+            raw = pdf.pages[0].extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False,
+                                             return_chars=True)
+
+    words = glued["words"]
+    texts = [w["text"] for w in words]
+    record([w["i"] for w in words] == list(range(len(words))), "word ids are the running index (unique, in order)", "")
+
+    def pieces_of(original):
+        """The consecutive words that replaced `original`, and the original pdfplumber box."""
+        box = next((r for r in raw if r["text"] == original), None)
+        for k in range(len(words) - 1):
+            if words[k]["text"] + words[k + 1]["text"] == original:
+                return words[k:k + 2], box
+        return None, box
+
+    expected = {"nr." + g["reg_number"]: ["nr.", g["reg_number"]],
+                "IBAN:" + g["iban"]: ["IBAN:", g["iban"]],
+                "nr." + g["invoice_no"]: ["nr.", g["invoice_no"]],
+                "Kuupäev:" + g["issue_date"][0]: ["Kuupäev:", g["issue_date"][0]],
+                "Kokku:" + g["amount"][0]: ["Kokku:", g["amount"][0]]}
+    for original, want in expected.items():
+        got, box = pieces_of(original)
+        good = bool(got and box) and [w["text"] for w in got] == want
+        if good:
+            a, b = got
+            good = (a["x1"] == b["x0"]                                   # touching, no overlap
+                    and abs(a["x0"] - round(box["x0"], 2)) < 0.01 and abs(b["x1"] - round(box["x1"], 2)) < 0.01
+                    and a["x0"] < a["x1"] < b["x1"]                      # inside the original box
+                    and a["y0"] == b["y0"] and a["y1"] == b["y1"] and a["page"] == b["page"]
+                    and b["i"] == a["i"] + 1)
+        record(good, f"glued '{original}' -> {want}: exact touching boxes inside the original", str(got)[:200])
+    # the cut sits at the first value character's left edge (character geometry, not an estimate)
+    reg = next(r for r in raw if r["text"] == "nr." + g["reg_number"])
+    got, _ = pieces_of("nr." + g["reg_number"])
+    record(bool(got) and got[0]["x1"] == round(reg["chars"][3]["x0"], 2),
+           "cut at the exact character boundary from the PDF's character boxes", str(got)[:160])
+    for whole in (g["other_iban"], "NP-221", "ARVE2024001", "1.234,56", "arved@example.com", "e-post:"):
+        record(whole in texts, f"'{whole}' stays one word", str([t for t in texts if t[:3] == whole[:3]]))
+
+    # 3) Teach on the glued file, read the spaced twin; and the reverse
+    def ids_after(doc, label_words, count):
+        ws = doc["words"]
+        for k in range(len(ws)):
+            if [w["text"] for w in ws[k:k + len(label_words)]] == label_words:
+                y = ws[k]["y0"]
+                return [w["i"] for w in ws[k + len(label_words):] if abs(w["y0"] - y) < 3][:count]
+        return []
+
+    want_values = {"reg_number": g["reg_number"], "iban": g["iban"], "invoice_no": g["invoice_no"],
+                   "issue_date": g["issue_date"][1], "amount": g["amount"][1]}
+    teach_glued = {"reg_number": ids_after(glued, ["Reg", "nr."], 1), "iban": ids_after(glued, ["IBAN:"], 1),
+                   "invoice_no": ids_after(glued, ["Arve", "nr."], 1),
+                   "issue_date": ids_after(glued, ["Kuupäev:"], 1), "amount": ids_after(glued, ["Kokku:"], 1)}
+    teach_spaced = {"reg_number": ids_after(spaced, ["Reg.", "nr"], 1), "iban": ids_after(spaced, ["IBAN:"], 5),
+                    "invoice_no": ids_after(spaced, ["Arve", "nr."], 1),
+                    "issue_date": ids_after(spaced, ["Kuupäev:"], 1), "amount": ids_after(spaced, ["Kokku:"], 1)}
+    for taught, source, target, sel in (("glued", glued, spaced, teach_glued), ("spaced", spaced, glued, teach_spaced)):
+        try:
+            tfields = X.derive_template(source, {k: {"word_ids": v} for k, v in sel.items()})
+        except X.ExtractError as exc:
+            record(False, f"teach on the {taught} file", exc.message)
+            continue
+        anchors = {f["field_name"]: f["anchor_text"] for f in tfields}
+        record(all(anchors.values()), f"template taught on the {taught} file has a label for every field", str(anchors))
+        got = X.run_template(target, tfields)
+        for name, value in want_values.items():
+            f = got[name]
+            record(f["status"] == "ok" and f["value"] == value and not f["message"],
+                   f"taught on {taught}, read the other file: {name} = {value}", str(f)[:200])
+
+    # 4) Saved labels match however the label words are split now
+    for anchor in ("Reg nr.", "Reg. nr", "Reg.nr:", "reg nr"):
+        for doc_name, doc in (("glued", glued), ("spaced", spaced)):
+            f = X.run_template(doc, [{"field_name": "reg_number", "anchor_text": anchor, "direction": "right",
+                                      "page": 1, "bbox_x0": None, "bbox_y0": None, "bbox_x1": None, "bbox_y1": None}])
+            r = f["reg_number"]
+            record(r["status"] == "ok" and r["value"] == g["reg_number"],
+                   f"saved label '{anchor}' reads the {doc_name} file", str(r)[:160])
+
+    # 5) Value cleaning (defence in depth): an import stored before glued tokens were split
+    old = {"pages": glued["pages"], "words": []}
+    for k, r in enumerate(raw):                                  # the unsplit word list
+        old["words"].append({"i": k, "page": 1, "text": r["text"], "x0": round(r["x0"], 2),
+                             "y0": round(r["top"], 2), "x1": round(r["x1"], 2), "y1": round(r["bottom"], 2)})
+    glued_id = next(w["i"] for w in old["words"] if w["text"] == "nr." + g["reg_number"])
+    tf = X.derive_template(old, {"reg_number": {"word_ids": [glued_id]}})[0]
+    record(tf.get("message") == "Removed 'nr.' from the value." and tf["anchor_text"] == "Reg",
+           "teaching on a stored glued word strips 'nr.' (informational message)", str(tf))
+    r = X.run_template(old, [tf])["reg_number"]
+    record(r["status"] == "ok" and r["value"] == g["reg_number"] and r["message"].startswith("Removed 'nr.'"),
+           "reading the glued word: value without 'nr.', status ok, message says what was removed", str(r))
+    r = X.run_template(spaced, [tf])["reg_number"]
+    record(r["status"] == "ok" and r["value"] == g["reg_number"],
+           "that template ('Reg') also reads the spaced file", str(r)[:160])
+    for name, text, value in (("reg_number", "nr: 10030746", "10030746"), ("invoice_no", "#4411", "4411"),
+                              ("iban", "IBAN: " + gen.grouped(g["iban"]).lower(), g["iban"])):
+        ws = [{"i": k, "page": 1, "text": t, "x0": 10.0 * k, "y0": 0.0, "x1": 10.0 * k + 8, "y1": 9.0}
+              for k, t in enumerate(text.split())]
+        cleaned, msg = X.clean_value_words(name, ws)
+        try:
+            v, _ = X.PARSERS[name](cleaned)
+        except ValueError as exc:
+            v = str(exc)
+        record(v == value and msg.startswith("Removed"), f"clean {name} '{text}' -> {value}", f"{v} / {msg}")
+    for name, text in (("invoice_no", "ARVE2024001"), ("invoice_no", "NO123"), ("invoice_no", "NP-221")):
+        ws = [{"i": 0, "page": 1, "text": text, "x0": 0.0, "y0": 0.0, "x1": 50.0, "y1": 9.0}]
+        cleaned, msg = X.clean_value_words(name, ws)
+        record(cleaned[0]["text"] == text and not msg, f"'{text}' is not cleaned", msg)
+
+
+if "--engine" in sys.argv:
+    _engine_results = []
+
+    def _engine_record(ok, label, detail=""):
+        _engine_results.append(ok)
+        print(f"{'PASS' if ok else 'FAIL'}  {label}{'' if ok else ' -> ' + detail}")
+    engine_checks(_engine_record)
+    print(f"\n{sum(_engine_results)}/{len(_engine_results)} engine checks passed")
+    sys.exit(0 if all(_engine_results) else 1)
+
+import requests  # noqa: E402  (after the engine-only branch, which needs no HTTP client)
 
 BASE = "http://localhost:8000/api"
 TODAY = date.today()
@@ -55,6 +229,13 @@ anon = requests.Session()         # never logs in
 def record(ok, label, detail=""):
     results.append(ok)
     print(f"{'PASS' if ok else 'FAIL'}  {label}{'' if ok else ' -> ' + detail}")
+
+
+# Engine-level glued-token checks first: they need no server or database
+try:
+    engine_checks(record)
+except ImportError as exc:
+    record(False, "glued-token engine checks", f"{exc}: pip install -r requirements-dev.txt")
 
 
 def check(method, path, body=None, expect=None, client=None):
